@@ -8,7 +8,7 @@ local encoding = require 'encoding'
 local lfs = require 'lfs'
 local sampev = require 'samp.events'
 
-local SCRIPT_VERSION = "0.4.5"
+local SCRIPT_VERSION = "0.9.2"
 local UPDATE_URL_SCRIPT = "https://raw.githubusercontent.com/pascaljeans/Leader-Helper/refs/heads/main/Leader%20Helper.lua"
 
 local updateAvailable    = ffi.new('bool[1]', false)
@@ -196,6 +196,40 @@ end
 local CONFIG_FILE = "LeaderHelper.ini"
 local EXPORT_SEP  = "~|~"
 
+                                                              
+                                                                         
+local function repairIniFile()
+    local scriptDir = SCRIPT_PATH:match("^(.*)[/\\][^/\\]+$")
+    if not scriptDir then return end
+    local path = scriptDir .. "\\config\\" .. CONFIG_FILE
+    local f = io.open(path, "rb")
+    if not f then return end
+    local raw = f:read("*a") or ""
+    f:close()
+    local out, previous = {}, nil
+    for line in (raw .. "\n"):gmatch("(.-)\r?\n") do
+        local trimmed = line:match("^%s*(.-)%s*$") or line
+        if trimmed == "" or trimmed:match("^%[.*%]$") or trimmed:match("^[;#]") or trimmed:find("=", 1, true) then
+            out[#out + 1] = line
+            if trimmed ~= "" and not trimmed:match("^%[.*%]$") and not trimmed:match("^[;#]") and trimmed:find("=", 1, true) then
+                previous = #out
+            else
+                previous = nil
+            end
+        elseif previous then
+            out[previous] = out[previous] .. "\\n" .. trimmed
+        else
+                                                                            
+        end
+    end
+    local repaired = table.concat(out, "\r\n") .. "\r\n"
+    if repaired ~= raw then
+        local wf = io.open(path, "wb")
+        if wf then wf:write(repaired); wf:close() end
+    end
+end
+repairIniFile()
+
 local function encodeForIni(text)
     if text == nil then return "" end
     local s = tostring(text)
@@ -262,7 +296,7 @@ local function settingsValid(p)
     if type(rawCmds) ~= "string" then return false end
     local ct = decodeFromIni(rawCmds)
     return #getCommands(ct) > 0
-        and validTime(tonumber(p.hour), tonumber(p.min), tonumber(p.sec))
+        and (not isEnabled(p.useSchedule) or validTime(tonumber(p.hour), tonumber(p.min), tonumber(p.sec)))
         and validNumber(p.delay, 0, 3600) and validNumber(p.timeAfter, 1, 10000)
         and validNumber(p.screenshotAfter, 1, 10000) and validNumber(p.screenshotDelay, 100, 3600)
 end
@@ -281,6 +315,7 @@ local DEFAULT_PROFILE_TEMPLATE = {
     hour            = "12",
     min             = "00",
     sec             = "00",
+    useSchedule     = "false",
     delay           = "3",
     useTime         = "true",
     timeAfter       = "3",
@@ -288,6 +323,8 @@ local DEFAULT_PROFILE_TEMPLATE = {
     screenshotAfter = "3",
     screenshotDelay = "100",
     screenshotFolder = "Собеседование",
+    triggerCommand  = "",
+    triggerArgs     = "",
     enabled         = "false",
     use_count       = "0",
     last_used       = "",
@@ -364,8 +401,261 @@ for i = 1, cfg.customActions.count do
     getCustomAction(i)
 end
 
-local pendingInviteEvidence = false
+-- Новый формат: самостоятельные бинды вместо профилей.
+cfg.binds = cfg.binds or { count = "0" }
+cfg.binds.count = tonumber(cfg.binds.count) or 0
+if cfg.binds.count == 0 then
+    for i = 1, (tonumber(cfg.profiles and cfg.profiles.count) or 0) do
+        local old = cfg["profile" .. tostring(i)]
+        if old and trim(tostring(old.triggerCommand or "")) ~= "" then
+            cfg.binds.count = cfg.binds.count + 1
+            cfg["bind" .. tostring(cfg.binds.count)] = {
+                name = tostring(old.name or ("Бинд " .. cfg.binds.count)),
+                triggerCommand = tostring(old.triggerCommand or ""),
+                triggerArgs = tostring(old.triggerArgs or ""),
+                commands = tostring(old.commands or ""),
+                delay = tostring(old.delay or "3"),
+                useTime = tostring(old.useTime or "false"),
+                timeAfter = tostring(old.timeAfter or "3"),
+                useScreenshot = tostring(old.useScreenshot or "false"),
+                screenshotAfter = tostring(old.screenshotAfter or "3"),
+                screenshotDelay = tostring(old.screenshotDelay or "100"),
+                screenshotFolder = tostring(old.screenshotFolder or "Собеседование"),
+                use_count = tostring(old.use_count or "0")
+            }
+        end
+    end
+end
+
+local function getBind(index)
+    return cfg["bind" .. tostring(index)]
+end
+
+                                         
+cfg.general = cfg.general or {}
+local FACTIONS = {
+    {"Правительство", "[Пра-во]"}, {"ФБР", "[ФБР]"},
+    {"Тюрьма строгого режима ЛВ", "[ТСР]"}, {"Полиция ЛС", "[ЛСПД]"},
+    {"Полиция СФ", "[СФПД]"}, {"Полиция ЛВ", "[ЛВПД]"},
+    {"Департамент шерифа РК", "[РКШД]"}, {"Армия ЛС", "[ЛСа]"},
+    {"Армия СФ", "[СФа]"}, {"Больница ЛС", "[ЛСМЦ]"},
+    {"Больница СФ", "[СФМЦ]"}, {"Больница ЛВ", "[ЛВМЦ]"},
+    {"Больница Джефферсона", "[ДФМЦ]"}, {"Пожарный Департамент", "[ФД]"},
+    {"Радиоцентр ЛС", "[СМИ ЛС]"}, {"Радиоцентр СФ", "[СМИ СФ]"},
+    {"Радиоцентр ЛВ", "[СМИ ЛВ]"}, {"Гос. центр лицензирования", "[ГЦЛ]"},
+    {"Страховая компания", "[СтК]"}
+}
+local factionNames, factionTags = {}, {}
+local factionOrganizations = {
+    "Правительстве штата",
+    "Федеральном бюро расследований",
+    "Тюрьме строгого режима Лас-Вентураса",
+    "Полиции г. Лос-Сантос",
+    "Полиции г. Сан-Фиерро",
+    "Полиции г. Лас-Вентурас",
+    "Департаменте шерифа Ред-Каунти",
+    "Армии г. Лос-Сантос",
+    "Армии г. Сан-Фиерро",
+    "Больнице г. Лос-Сантос",
+    "Больнице г. Сан-Фиерро",
+    "Больнице г. Лас-Вентурас",
+    "Больнице Джефферсона",
+    "Пожарном департаменте",
+    "Радиоцентре г. Лос-Сантос",
+    "Радиоцентре г. Сан-Фиерро",
+    "Радиоцентре г. Лас-Вентурас",
+    "Государственном центре лицензирования",
+    "Страховой компании"
+}
+for i, f in ipairs(FACTIONS) do factionNames[i], factionTags[i] = f[1], f[2] end
+cfg.general.faction = tonumber(cfg.general.faction)
+cfg.general.tag = cfg.general.faction and (factionTags[cfg.general.faction] or "") or ""
+cfg.general.autoStats = "false"
+                                                                     
+                                                   
+cfg.general.setupComplete = cfg.general.setupComplete == "true" and "true" or "false"
+cfg.interview = cfg.interview or {}
+cfg.interview.minute = tonumber(cfg.interview.minute) or 0
+cfg.interview.hour = tonumber(cfg.interview.hour) or 12
+cfg.interview.booked = cfg.interview.booked or "false"
+cfg.interview.enabled = "false"
+cfg.interview.delay = 1000
+cfg.interview.useTime = cfg.interview.useTime == nil and "true" or tostring(cfg.interview.useTime)
+cfg.interview.text = cfg.interview.text or table.concat({
+    "/d {tag} - [Всем]: Занимаю государственную волну, просьба не перебивать!",
+    "/gov {tag}: Доброго времени суток, уважаемые жители нашего штата!",
+    "/gov {tag}: Сейчас проходит собеседование в {organization}",
+    "/gov {tag}: Для вступления вам нужно иметь полный пакет документов и приехать к нам в холл.",
+    "/d {tag} - [Всем]: Освобождаю государственную волну, спасибо что не перебивали."
+}, "\n")
+                                                                 
+                                                                             
+if tostring(cfg.interview.text):find("[\r\n]") then
+    cfg.interview.text = encodeForIni(cfg.interview.text)
+end
+local interviewBuffer = ffi.new("char[4096]")
+local detectedNick = tostring(cfg.general.characterNick or "Не определён")
+local detectedFaction = cfg.general.faction and (factionNames[cfg.general.faction] or "Не определена") or "Не выбрана"
+local detectedStatsText = cfg.general.statsText and decodeFromIni(tostring(cfg.general.statsText)) or "Статистика ещё не загружена."
+local detectedFactionIndex = nil
+local interviewRunning = false
+local lastInterviewKey = nil
+local interviewBookedKey = nil
+local showBinderTimeOptions = false
+local showUiCustomization = false
+local statsCapture = false
+local statsLines = {}
+local statsRequestPending = false
+local statsRequestActive = false
+local statsRequestStarted = 0
+local statsSetupFlow = false
+local setupStatus = "Нужно определить фракцию персонажа."
+                                                                                        
+local showMenu
+local setupOpen = ffi.new("bool[1]", false)
+local interviewStatus = "Ожидание"
+local function saveGeneral()
+    cfg.general.tag = cfg.general.faction and (factionTags[cfg.general.faction] or "") or ""
+    cfg.interview.minute = tonumber(cfg.interview.minute) or 0
+    cfg.interview.hour = tonumber(cfg.interview.hour) or 12
+    cfg.interview.delay = 1000
+    cfg.interview.text = encodeForIni(ffi.string(interviewBuffer))
+    cfg.general.statsText = encodeForIni(detectedStatsText)
+    cfg.general.characterNick = detectedNick
+    ini.save(cfg, CONFIG_FILE)
+end
+local function utf8Lower(value)
+    local result = tostring(value or "")
+    local pairsMap = {
+        {"А","а"},{"Б","б"},{"В","в"},{"Г","г"},{"Д","д"},{"Е","е"},{"Ё","ё"},
+        {"Ж","ж"},{"З","з"},{"И","и"},{"Й","й"},{"К","к"},{"Л","л"},{"М","м"},
+        {"Н","н"},{"О","о"},{"П","п"},{"Р","р"},{"С","с"},{"Т","т"},{"У","у"},
+        {"Ф","ф"},{"Х","х"},{"Ц","ц"},{"Ч","ч"},{"Ш","ш"},{"Щ","щ"},{"Ъ","ъ"},
+        {"Ы","ы"},{"Ь","ь"},{"Э","э"},{"Ю","ю"},{"Я","я"}
+    }
+    for _, pair in ipairs(pairsMap) do
+        result = result:gsub(pair[1], pair[2])
+    end
+    return result:lower()
+end
+
+local function factionFromStats(text)
+    local raw = tostring(text or "")
+    local converted = ansiToUtf8(raw)
+    local source = converted:gsub("{%x%x%x%x%x%x}", ""):gsub("\r", "")
+    local organizationLine = source:match("[^\r\n]*[Оо]рганизация:[^\r\n]*")
+    local organization = organizationLine and organizationLine:match("%[([^%]]+)%]")
+    if not organization and organizationLine then
+        organization = organizationLine:match("[Оо]рганизация:%s*(.-)%s*$")
+    end
+    if not organization then return nil end
+    organization = trim(organization)
+    local org = utf8Lower(organization)
+    local exact = {
+        ["правительство"] = 1, ["правительство ls"] = 1, ["правительство лс"] = 1,
+        ["фбр"] = 2, ["fbi"] = 2,
+        ["тюрьма строгого режима lv"] = 3, ["тюрьма строгого режима лв"] = 3,
+        ["полиция лс"] = 4, ["полиция ls"] = 4,
+        ["полиция сф"] = 5, ["полиция sf"] = 5,
+        ["полиция лв"] = 6, ["полиция lv"] = 6,
+        ["областная полиция"] = 7, ["департамент шерифа рк"] = 7,
+        ["армия лс"] = 8, ["армия ls"] = 8,
+        ["армия сф"] = 9, ["армия sf"] = 9,
+        ["больница лс"] = 10, ["больница ls"] = 10,
+        ["больница сф"] = 11, ["больница sf"] = 11,
+        ["больница лв"] = 12, ["больница lv"] = 12,
+        ["больница jefferson"] = 13, ["больница джефферсон"] = 13,
+        ["пожарный департамент"] = 14,
+        ["tv студия"] = 15, ["tv студия лс"] = 15, ["tv студия ls"] = 15,
+        ["tv студия сф"] = 16, ["tv студия sf"] = 16,
+        ["tv студия лв"] = 17, ["tv студия lv"] = 17,
+        ["центр лицензирования"] = 18, ["гос. центр лицензирования"] = 18,
+        ["страховая компания"] = 19
+    }
+    local idx = exact[org]
+    if idx then return idx, factionNames[idx], organization end
+    return nil, nil, organization
+end
+local function requestStats()
+                                                       
+                                                                       
+    if statsRequestPending or statsRequestActive then return end
+    statsRequestPending = true
+end
+
+local function finishStatsRequest()
+    statsCapture = false
+    statsRequestActive = false
+
+    local all = table.concat(statsLines, "\n")
+    detectedStatsText = ansiToUtf8(all):gsub("{%x%x%x%x%x%x}", "")
+    local idx, name = factionFromStats(all)
+    if idx then
+        detectedFactionIndex, detectedFaction = idx, name
+        cfg.general.faction = idx
+        cfg.general.tag = factionTags[idx] or ""
+        cfg.general.setupComplete = "true"
+        setupStatus = "Фракция определена: " .. name
+        notify("success", "Фракция определена: " .. name .. " " .. factionTags[idx])
+        if statsSetupFlow then
+            setupOpen[0] = false
+            showMenu[0] = true
+        end
+    else
+        setupStatus = "Не удалось получить текст статистики."
+        notify("info", "Не удалось прочитать фракцию из /stats.")
+    end
+    statsSetupFlow = false
+
+    local statsUtf8 = ansiToUtf8(all):gsub("{%x%x%x%x%x%x}", "")
+    local statsName = statsUtf8:match("[Ии]мя:%s*%[?([%w_]+)")
+    if statsName and statsName ~= "" and cfg.general.nickManual ~= "true" then detectedNick = statsName end
+    cfg.general.statsText = encodeForIni(detectedStatsText)
+    cfg.general.characterNick = detectedNick
+    ini.save(cfg, CONFIG_FILE)
+end
 local takeScreenshot
+
+local function startInterview()
+    if not cfg.general.faction or not factionTags[tonumber(cfg.general.faction)] then
+        notify("error", "Сначала выбери фракцию в главном меню. Собеседование не отправлено.")
+        return
+    end
+    if interviewRunning then notify("error", "Собеседование уже выполняется!"); return end
+    local lines = getCommands(ffi.string(interviewBuffer))
+    if #lines == 0 then notify("error", "Добавь сообщения собеседования!"); return end
+    local tag = cfg.general.tag or ""
+    local factionIndex = tonumber(cfg.general.faction) or 0
+    local org = factionOrganizations[factionIndex] or "нашей организации"
+    interviewRunning = true
+    interviewStatus = "Отправка сообщений..."
+    lua_thread.create(function()
+        local ok, err = pcall(function()
+            for i, line in ipairs(lines) do
+                line = line:gsub("{tag}", tag):gsub("{organization}", org):gsub("{nick}", detectedNick)
+                sampSendChat(u8:decode(line))
+                if i < #lines then wait(1000) end
+            end
+            if isEnabled(cfg.interview.useTime) then
+                wait(300)
+                sampSendChat("/time")
+                wait(500)
+                takeScreenshot("Собеседование")
+            end
+        end)
+        interviewRunning = false
+        interviewStatus = ok and "Завершено" or ("Ошибка: " .. tostring(err))
+        if ok then
+            notify("success", "Собеседование отправлено.")
+            cfg.interview.booked = "false"
+            cfg.interview.bookedAt = ""
+            ini.save(cfg, CONFIG_FILE)
+        else notify("error", interviewStatus) end
+    end)
+end
+
+
+local pendingInviteEvidence = false
 local radialOpen = ffi.new("bool[1]", false)
 local radialPlayerId = 0
 local radialMode = "menu"
@@ -652,7 +942,7 @@ for i = 1, 25 do
 end
 local tabIndicatorX = -1
 
-local showMenu           = ffi.new('bool[1]', false)
+showMenu                = ffi.new('bool[1]', false)
 local currentTab         = 1
 local sequenceRunning    = false
 local lastSentKey        = nil
@@ -673,6 +963,7 @@ local bufRenameName      = ffi.new('char[128]')
 local bufExportStr       = ffi.new('char[8192]')
 local bufImportStr       = ffi.new('char[8192]')
 local checkTime          = ffi.new('bool[1]', false)
+local checkSchedule      = ffi.new('bool[1]', false)
 local checkScreenshot    = ffi.new('bool[1]', false)
 
 local myFont = nil
@@ -692,20 +983,27 @@ local function loadBuffers()
     setBuffer(bufScreenshotDelay, activeCfg.screenshotDelay)
     setBuffer(bufScreenshotFolder, activeCfg.screenshotFolder or "Собеседование")
     checkTime[0] = isEnabled(activeCfg.useTime)
+    checkSchedule[0] = isEnabled(activeCfg.useSchedule)
     checkScreenshot[0] = isEnabled(activeCfg.useScreenshot)
     setBuffer(bufCurrentProfile, activeCfg.name or "")
     setBuffer(bufProfileName, "")
 end
 
 loadBuffers()
+setBuffer(interviewBuffer, decodeFromIni(cfg.interview.text))
+                                                                                
+ini.save(cfg, CONFIG_FILE)
 
 local function storeCurrentProfile()
     activeCfg.commands        = encodeForIni(ffi.string(bufCommands))
+    activeCfg.triggerCommand  = trim(tostring(activeCfg.triggerCommand or ""))
+    activeCfg.triggerArgs     = tostring(activeCfg.triggerArgs or "")
     activeCfg.hour            = ffi.string(bufHour)
     activeCfg.min             = ffi.string(bufMin)
     activeCfg.sec             = ffi.string(bufSec)
     activeCfg.delay           = ffi.string(bufDelay)
     activeCfg.useTime         = tostring(checkTime[0])
+    activeCfg.useSchedule     = tostring(checkSchedule[0])
     activeCfg.timeAfter       = ffi.string(bufTimeAfter)
     activeCfg.useScreenshot   = tostring(checkScreenshot[0])
     activeCfg.screenshotAfter = ffi.string(bufScreenshotAfter)
@@ -812,7 +1110,8 @@ local function exportProfileStr(index)
         p.hour or "12", p.min or "00", p.sec or "00",
         p.delay or "3", p.useTime or "true", p.timeAfter or "3",
         p.useScreenshot or "true", p.screenshotAfter or "3",
-        p.screenshotDelay or "100", p.screenshotFolder or "Собеседование"
+        p.screenshotDelay or "100", p.screenshotFolder or "Собеседование",
+        p.triggerCommand or "", p.triggerArgs or "", p.useSchedule or "false"
     }, EXPORT_SEP)
 end
 
@@ -835,6 +1134,9 @@ local function importProfileStr(str)
     np.timeAfter = parts[9]; np.useScreenshot = parts[10]
     np.screenshotAfter = parts[11]; np.screenshotDelay = parts[12]
     if parts[13] and parts[13] ~= "" then np.screenshotFolder = parts[13] end
+    np.triggerCommand = parts[14] or ""
+    np.triggerArgs = parts[15] or ""
+    np.useSchedule = parts[16] or "false"
     np.created = getFormattedDate()
     local idx = cfg.profiles.count + 1; cfg.profiles.count = idx
     cfg["profile" .. tostring(idx)] = np
@@ -845,11 +1147,12 @@ local function importProfileStr(str)
     return true
 end
 
+cfg.ui = cfg.ui or { accent = "Синий", compact = "false" }
+cfg.ui.r = tonumber(cfg.ui.r) or 0.13
+cfg.ui.g = tonumber(cfg.ui.g) or 0.26
+cfg.ui.b = tonumber(cfg.ui.b) or 0.46
 imgui.OnInitialize(function()
-    local fontPath = getFolderPath(0x14) .. '\\tahoma.ttf'
-    local io = imgui.GetIO()
-    myFont = io.Fonts:AddFontFromFileTTF(fontPath, 16.0, nil, io.Fonts:GetGlyphRangesCyrillic())
-
+    myFont = nil
     local s = imgui.GetStyle()
     s.WindowRounding = 14.0;  s.FrameRounding = 8.0
     s.ChildRounding = 10.0;   s.PopupRounding = 10.0
@@ -866,9 +1169,13 @@ imgui.OnInitialize(function()
     s.Colors[imgui.Col.FrameBg]        = imgui.ImVec4(0.075, 0.095, 0.145, 0.70)
     s.Colors[imgui.Col.FrameBgHovered] = imgui.ImVec4(0.115, 0.155, 0.235, 0.80)
     s.Colors[imgui.Col.FrameBgActive]  = imgui.ImVec4(0.145, 0.195, 0.295, 0.90)
-    s.Colors[imgui.Col.Button]        = imgui.ImVec4(0.13, 0.26, 0.46, 0.85)
-    s.Colors[imgui.Col.ButtonHovered] = imgui.ImVec4(0.19, 0.37, 0.60, 0.95)
-    s.Colors[imgui.Col.ButtonActive]  = imgui.ImVec4(0.10, 0.22, 0.38, 1.00)
+    local accent = {0.13, 0.26, 0.46}
+    if cfg.ui.accent == "Фиолетовый" then accent = {0.34, 0.18, 0.52}
+    elseif cfg.ui.accent == "Зелёный" then accent = {0.12, 0.38, 0.27}
+    elseif cfg.ui.accent == "Оранжевый" then accent = {0.48, 0.25, 0.10} end
+    s.Colors[imgui.Col.Button]        = imgui.ImVec4(accent[1], accent[2], accent[3], 0.88)
+    s.Colors[imgui.Col.ButtonHovered] = imgui.ImVec4(math.min(1, accent[1] + 0.10), math.min(1, accent[2] + 0.12), math.min(1, accent[3] + 0.14), 0.96)
+    s.Colors[imgui.Col.ButtonActive]  = imgui.ImVec4(math.max(0, accent[1] - 0.04), math.max(0, accent[2] - 0.04), math.max(0, accent[3] - 0.04), 1.00)
     s.Colors[imgui.Col.Separator]     = imgui.ImVec4(0.18, 0.24, 0.34, 0.35)
     s.Colors[imgui.Col.CheckMark]     = imgui.ImVec4(0.35, 0.72, 1.0, 1.0)
     s.Colors[imgui.Col.PopupBg]       = imgui.ImVec4(0.055, 0.070, 0.105, 0.96)
@@ -1101,7 +1408,38 @@ takeScreenshot = function(customFolderUtf8)
     screenshotInProgress = false
 end
 
+                                                                                 
+                                                                                
+local function captureStatsText(value)
+    if not statsCapture or value == nil then return end
+    local text = tostring(value)
+    if text ~= "" then statsLines[#statsLines + 1] = text end
+end
+
+function sampev.onShowTextDraw(id, data)
+                                                                         
+end
+
+function sampev.onTextDrawSetString(id, text)
+                                                                   
+end
+
+function sampev.onShowDialog(dialogId, dialogType, title, button1, button2, text)
+    if statsCapture then
+        local dialogTitle = tostring(title or "")
+        local dialogText = tostring(text or "")
+        local normalizedTitle = utf8Lower(ansiToUtf8(dialogTitle))
+        local normalizedText = utf8Lower(ansiToUtf8(dialogText))
+        if (normalizedTitle:find("основная статистика", 1, true)
+            or normalizedTitle:find("статистика игрока", 1, true))
+            and normalizedText:find("организация:", 1, true) then
+            statsLines = {dialogText}
+        end
+    end
+end
+
 function sampev.onServerMessage(color, text)
+                                                                                   
     if not pendingInviteEvidence then
         return
     end
@@ -1149,393 +1487,429 @@ local function runSequence(profile)
     if uT and not ts then wait(100); sampSendChat("/time") end
     if uS and not sd then wait(sD); takeScreenshot(sF) end
 
-    profile.use_count = tostring((tonumber(profile.use_count) or 0) + 1)
-    profile.last_used = getFormattedDate()
+    if profile.bindIndex then
+        local savedBind = getBind(profile.bindIndex)
+        if savedBind then savedBind.use_count = tostring((tonumber(savedBind.use_count) or 0) + 1) end
+    else
+        profile.use_count = tostring((tonumber(profile.use_count) or 0) + 1)
+    end
     ini.save(cfg, CONFIG_FILE)
     sequenceRunning = false
 end
 
 local function drawAnimBg()
-    local dl, wp, ws, t = imgui.GetWindowDrawList(), imgui.GetWindowPos(), imgui.GetWindowSize(), os.clock()
-    local h1 = 0.65 + 0.10 * math.sin(t * 0.4)
-    local h2 = 0.65 + 0.10 * math.sin(t * 0.4 + 0.8)
-    local r1, g1, b1 = hsvRgb(h1, 0.75, 0.90)
-    local r2, g2, b2 = hsvRgb(h2, 0.75, 0.90)
-    dl:AddRectFilledMultiColor(imgui.ImVec2(wp.x, wp.y), imgui.ImVec2(wp.x + ws.x, wp.y + 3),
-        rgba(r1,g1,b1,0.90), rgba(r2,g2,b2,0.90), rgba(r2,g2,b2,0.35), rgba(r1,g1,b1,0.35))
-    dl:AddRectFilledMultiColor(imgui.ImVec2(wp.x, wp.y+3), imgui.ImVec2(wp.x+ws.x, wp.y+6),
-        rgba(1,1,1,0.055), rgba(1,1,1,0.02), rgba(1,1,1,0), rgba(1,1,1,0))
-    dl:AddRectFilledMultiColor(wp, imgui.ImVec2(wp.x+ws.x*0.4, wp.y+ws.y*0.25),
-        rgba(0.3,0.5,0.9,0.035), rgba(0.3,0.5,0.9,0), rgba(0.3,0.5,0.9,0), rgba(0.3,0.5,0.9,0))
-    dl:AddRectFilledMultiColor(imgui.ImVec2(wp.x+ws.x*0.6, wp.y+ws.y*0.75), imgui.ImVec2(wp.x+ws.x, wp.y+ws.y),
-        rgba(0.25,0.1,0.45,0), rgba(0.25,0.1,0.45,0), rgba(0.25,0.1,0.45,0.04), rgba(0.25,0.1,0.45,0))
-    for _, p in ipairs(particles) do
-        p.x = p.x + p.vx; p.y = p.y + p.vy
-        if p.y < -10 then p.y = ws.y + 10; p.x = math.random() * ws.x end
-        if p.x < -10 then p.x = ws.x + 10 end
-        if p.x > ws.x + 10 then p.x = -10 end
-        local pa = p.alpha * (0.6 + 0.4 * math.sin(t * 1.5 + p.phase))
-        local ph = 0.65 + 0.08 * math.sin(t * 0.3 + p.phase)
-        local pr, pg, pb = hsvRgb(ph, 0.4, 0.9)
-        dl:AddCircleFilled(imgui.ImVec2(wp.x + p.x, wp.y + p.y), p.size, rgba(pr, pg, pb, pa), 8)
-    end
-    local bp = 0.10 + 0.05 * math.sin(t * 0.8)
-    local bh = 0.65 + 0.08 * math.sin(t * 0.5)
-    local br, bg, bb = hsvRgb(bh, 0.4, 0.7)
-    dl:AddRect(imgui.ImVec2(wp.x+1,wp.y+1), imgui.ImVec2(wp.x+ws.x-1,wp.y+ws.y-1),
-        rgba(br,bg,bb,bp), 14.0)
+                                                                               
 end
-
 local function gradSep()
     imgui.Spacing()
-    local dl, pos = imgui.GetWindowDrawList(), imgui.GetCursorScreenPos()
-    local w, t = imgui.GetContentRegionAvail().x, os.clock()
-    local hue = 0.65 + 0.08 * math.sin(t * 0.6)
-    local r, g, b = hsvRgb(hue, 0.5, 0.8)
-    local mid = pos.x + w / 2
-    dl:AddRectFilledMultiColor(imgui.ImVec2(pos.x,pos.y), imgui.ImVec2(mid,pos.y+1),
-        rgba(r,g,b,0), rgba(r,g,b,0.5), rgba(r,g,b,0.5), rgba(r,g,b,0))
-    dl:AddRectFilledMultiColor(imgui.ImVec2(mid,pos.y), imgui.ImVec2(pos.x+w,pos.y+1),
-        rgba(r,g,b,0.5), rgba(r,g,b,0), rgba(r,g,b,0), rgba(r,g,b,0.5))
-    imgui.Dummy(imgui.ImVec2(0, 1)); imgui.Spacing()
+    imgui.Separator()
+    imgui.Spacing()
 end
-
 local function secTitle(text)
-    local t = os.clock()
-    local hue = 0.65 + 0.08 * math.sin(t * 0.5)
-    local r, g, b = hsvRgb(hue, 0.5, 0.95)
-    imgui.TextColored(imgui.ImVec4(r, g, b, 0.85 + 0.15 * math.sin(t * 1.2)), text)
+    -- ImGui window font scaling is local to this draw call; reset immediately
+    -- so only section headings are enlarged.
+    imgui.SetWindowFontScale(1.22)
+    imgui.TextColored(imgui.ImVec4(0.45, 0.72, 1.0, 1.0), tostring(text))
+    imgui.SetWindowFontScale(1.0)
 end
-
 local function accBtn(text, size, variant)
-    local t = os.clock(); variant = variant or 0
-    local hue = 0.645 + 0.075 * math.sin(t * 0.5 + variant * 0.5)
-    local cr, cg, cb = hsvRgb(hue, 0.55, 0.50)
-    local hr, hg, hb = hsvRgb(hue, 0.45, 0.65)
-    local ar, ag, ab = hsvRgb(hue, 0.65, 0.35)
-    local pos, dl = imgui.GetCursorScreenPos(), imgui.GetWindowDrawList()
-    dl:AddRectFilled(imgui.ImVec2(pos.x-2,pos.y-2), imgui.ImVec2(pos.x+size.x+2,pos.y+size.y+2),
-        rgba(cr,cg,cb,0.06), 10.0)
-    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(cr,cg,cb,0.85))
-    imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(hr,hg,hb,0.95))
-    imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(ar,ag,ab,1))
-    local r = imgui.Button(text, size); imgui.PopStyleColor(3); return r
+    return imgui.Button(tostring(text), size)
 end
-
 local function redBtn(text, size)
-    local pos, dl = imgui.GetCursorScreenPos(), imgui.GetWindowDrawList()
-    dl:AddRectFilled(imgui.ImVec2(pos.x-2,pos.y-2), imgui.ImVec2(pos.x+size.x+2,pos.y+size.y+2),
-        rgba(0.6,0.1,0.1,0.06), 10.0)
-    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.55,0.12,0.12,0.85))
-    imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.70,0.18,0.18,0.95))
-    imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.45,0.08,0.08,1))
-    local r = imgui.Button(text, size); imgui.PopStyleColor(3); return r
+    return imgui.Button(tostring(text), size)
 end
-
 local function greenBtn(text, size)
-    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.12,0.45,0.20,0.85))
-    imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.18,0.55,0.28,0.95))
-    imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.08,0.38,0.15,1))
-    local r = imgui.Button(text, size); imgui.PopStyleColor(3); return r
+    return imgui.Button(tostring(text), size)
 end
-
 local function grayBtn(text, size)
-    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.30,0.30,0.30,0.65))
-    imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.40,0.40,0.40,0.80))
-    imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.25,0.25,0.25,1))
-    local r = imgui.Button(text, size); imgui.PopStyleColor(3); return r
+    return imgui.Button(tostring(text), size)
 end
-
 local function drawTabBar()
-    local dl, t = imgui.GetWindowDrawList(), os.clock()
-    local tw, th = 174, 38
-    local hue = 0.645 + 0.075 * math.sin(t * 0.5)
-    local cr, cg, cb = hsvRgb(hue, 0.55, 0.60)
-    local names = {"Редактор", "Профили", "Настройки"}
-    local positions = {}
+    local names = {"Главное меню", "Биндер", "Собеседование", "Настройки"}
     for idx, name in ipairs(names) do
         if idx > 1 then imgui.SameLine() end
-        positions[idx] = imgui.GetCursorScreenPos()
-        local a  = currentTab == idx and 0.60 or 0.12
-        local ah = currentTab == idx and 0.72 or 0.28
-        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(cr,cg,cb,a))
-        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(cr,cg,cb,ah))
-        imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(cr,cg,cb,0.78))
-        if imgui.Button(name, imgui.ImVec2(tw, th)) then currentTab = idx end
-        imgui.PopStyleColor(3)
+        local selected = (idx == currentTab)
+        if selected then
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.16, 0.32, 0.52, 1.0))
+        end
+        if imgui.Button(name, imgui.ImVec2(190, 38)) then currentTab = idx end
+        if selected then imgui.PopStyleColor() end
     end
-    local iy = positions[1].y + th + 2
-    local tx = positions[currentTab] and positions[currentTab].x or 0
-    if tabIndicatorX < 0 then tabIndicatorX = tx
-    else tabIndicatorX = lerp(tabIndicatorX, tx, 0.12) end
-    local ir, ig, ib = hsvRgb(0.65 + 0.08 * math.sin(t * 0.7), 0.7, 1.0)
-    dl:AddRectFilled(imgui.ImVec2(tabIndicatorX, iy), imgui.ImVec2(tabIndicatorX + tw, iy + 2),
-        rgba(ir,ig,ib,0.90), 2.0)
-    dl:AddRectFilledMultiColor(imgui.ImVec2(tabIndicatorX, iy+2), imgui.ImVec2(tabIndicatorX+tw, iy+14),
-        rgba(ir,ig,ib,0.22), rgba(ir,ig,ib,0.22), rgba(ir,ig,ib,0), rgba(ir,ig,ib,0))
-    imgui.Dummy(imgui.ImVec2(0, 14))
+    imgui.Separator()
+end
+local function drawStatusDot(running)
+    imgui.Text(running and "[●]" or "[○]")
+end
+local bindEditorOpen = false
+local editingBindIndex = 0
+local selectedBindIndex = 0
+local bindNameBuf = ffi.new("char[128]")
+local bindTriggerBuf = ffi.new("char[128]")
+local bindArgsBuf = ffi.new("char[256]")
+local bindActionsBuf = ffi.new("char[4096]")
+local bindDelayBuf = ffi.new("char[16]")
+local bindTimeAfterBuf = ffi.new("char[16]")
+local bindScreenshotAfterBuf = ffi.new("char[16]")
+local bindScreenshotDelayBuf = ffi.new("char[16]")
+local bindScreenshotFolderBuf = ffi.new("char[128]")
+local bindUseTime = ffi.new("bool[1]", false)
+local bindUseScreenshot = ffi.new("bool[1]", false)
+local bindDeleteIndex = 0
+local registerBindCommand
+
+local function openBindEditor(index)
+    editingBindIndex = index or 0
+    local b = editingBindIndex > 0 and getBind(editingBindIndex) or nil
+    setBuffer(bindNameBuf, b and b.name or "")
+    setBuffer(bindTriggerBuf, b and ("/" .. tostring(b.triggerCommand or "")) or "/")
+    setBuffer(bindArgsBuf, b and b.triggerArgs or "")
+    setBuffer(bindActionsBuf, b and decodeFromIni(b.commands or "") or "")
+    setBuffer(bindDelayBuf, b and b.delay or "3")
+    setBuffer(bindTimeAfterBuf, b and b.timeAfter or "3")
+    setBuffer(bindScreenshotAfterBuf, b and b.screenshotAfter or "3")
+    setBuffer(bindScreenshotDelayBuf, b and b.screenshotDelay or "100")
+    setBuffer(bindScreenshotFolderBuf, b and b.screenshotFolder or "Собеседование")
+    bindUseTime[0] = b and isEnabled(b.useTime) or false
+    bindUseScreenshot[0] = b and isEnabled(b.useScreenshot) or false
+    bindEditorOpen = true
 end
 
-local function drawStatusDot(running)
-    local dl, pos, t = imgui.GetWindowDrawList(), imgui.GetCursorScreenPos(), os.clock()
-    local cx, cy = pos.x + 7, pos.y + 7
-    if running then
-        local p = 0.5 + 0.5 * math.sin(t * 4); local sz = 4 + p * 2
-        dl:AddCircleFilled(imgui.ImVec2(cx,cy), sz+4, rgba(0.2,1,0.4,0.08+0.1*p), 16)
-        dl:AddCircleFilled(imgui.ImVec2(cx,cy), sz, rgba(0.2,1,0.4,0.75+0.25*p), 12)
-    else
-        local p = 0.5 + 0.5 * math.sin(t * 1.5)
-        dl:AddCircleFilled(imgui.ImVec2(cx,cy), 4, rgba(0.4,0.55,0.85,0.35+0.3*p), 10)
+local function saveBindFromEditor()
+    local name = trim(ffi.string(bindNameBuf))
+    local trigger = trim(ffi.string(bindTriggerBuf)):gsub("^/", "")
+    local args = trim(ffi.string(bindArgsBuf))
+    local actions = trim(ffi.string(bindActionsBuf))
+    local delay = tonumber(ffi.string(bindDelayBuf))
+    local timeAfter = tonumber(ffi.string(bindTimeAfterBuf))
+    local screenshotAfter = tonumber(ffi.string(bindScreenshotAfterBuf))
+    local screenshotDelay = tonumber(ffi.string(bindScreenshotDelayBuf))
+    if name == "" or trigger == "" or not trigger:match("^[%w_]+$")
+        or trigger:lower() == "lh" or trigger:lower() == "ltools" then
+        notify("error", "Укажи название и свободную корректную команду бинда (например, /mybind).")
+        return false
     end
-    imgui.Dummy(imgui.ImVec2(14, 14))
+    for i = 1, cfg.binds.count do
+        local other = getBind(i)
+        if i ~= editingBindIndex and other and trim(tostring(other.triggerCommand or "")):gsub("^/", "") == trigger then
+            notify("error", "Такая команда вызова уже используется другим биндом.")
+            return false
+        end
+    end
+    if #getCommands(actions) == 0 then notify("error", "Добавь хотя бы одно действие!"); return false end
+    if not validNumber(delay, 0, 3600) then notify("error", "Задержка должна быть от 0 до 3600 секунд."); return false end
+    if not validNumber(timeAfter, 1, 10000) or not validNumber(screenshotAfter, 1, 10000)
+        or not validNumber(screenshotDelay, 100, 3600) then
+        notify("error", "Проверь параметры /time и скриншота."); return false
+    end
+    local index = editingBindIndex
+    if index == 0 then
+        index = cfg.binds.count + 1
+        cfg.binds.count = index
+    end
+    local old = getBind(index)
+    if old and sampUnregisterChatCommand then
+        local oldCommand = trim(tostring(old.triggerCommand or "")):gsub("^/", "")
+        if oldCommand ~= "" then pcall(sampUnregisterChatCommand, oldCommand) end
+    end
+    cfg["bind" .. tostring(index)] = {
+        name = name, triggerCommand = trigger, triggerArgs = args,
+        commands = encodeForIni(actions), delay = tostring(delay),
+        useTime = tostring(bindUseTime[0]), timeAfter = tostring(timeAfter),
+        useScreenshot = tostring(bindUseScreenshot[0]), screenshotAfter = tostring(screenshotAfter),
+        screenshotDelay = tostring(screenshotDelay),
+        screenshotFolder = trim(ffi.string(bindScreenshotFolderBuf)) ~= "" and trim(ffi.string(bindScreenshotFolderBuf)) or "Собеседование",
+        use_count = old and tostring(old.use_count or "0") or "0"
+    }
+    ini.save(cfg, CONFIG_FILE)
+    if registerBindCommand then registerBindCommand(index) end
+    selectedBindIndex = index
+    bindEditorOpen = false
+    notify("success", (editingBindIndex == 0 and "Создан бинд: " or "Изменён бинд: ") .. name)
+    return true
+end
+
+local function deleteBind(index)
+    local b = getBind(index)
+    if not b then return end
+    if sampUnregisterChatCommand then
+        for i = 1, cfg.binds.count do
+            local old = getBind(i)
+            local oldCommand = old and trim(tostring(old.triggerCommand or "")):gsub("^/", "") or ""
+            if oldCommand ~= "" then pcall(sampUnregisterChatCommand, oldCommand) end
+        end
+    end
+    for i = index, cfg.binds.count - 1 do cfg["bind" .. tostring(i)] = cfg["bind" .. tostring(i + 1)] end
+    cfg["bind" .. tostring(cfg.binds.count)] = nil
+    cfg.binds.count = math.max(0, cfg.binds.count - 1)
+    if selectedBindIndex == index then selectedBindIndex = 0
+    elseif selectedBindIndex > index then selectedBindIndex = selectedBindIndex - 1 end
+    if registerBindCommand then
+        for i = 1, cfg.binds.count do registerBindCommand(i) end
+    end
+    ini.save(cfg, CONFIG_FILE)
+    notify("success", "Бинд удалён.")
 end
 
 local function drawEditorTab()
-    secTitle("РЕДАКТОР ПРОФИЛЯ")
-    imgui.Text("Текущий профиль:")
-    imgui.PushItemWidth(540)
-    imgui.InputText("##curprof", bufCurrentProfile, ffi.sizeof(bufCurrentProfile),
-        imgui.InputTextFlags.ReadOnly)
-    imgui.PopItemWidth()
-
+    secTitle("КОМАНДЫ И БИНДЫ")
+    imgui.TextWrapped("Создай отдельный бинд: задай его название, команду вызова, аргументы и последовательность действий. После сохранения он сразу доступен в чате.")
+    imgui.Spacing()
+    if accBtn("+ СОЗДАТЬ НОВУЮ КОМАНДУ (БИНД)", imgui.ImVec2(800, 42), 0) then openBindEditor(0) end
     gradSep()
-
-    imgui.Text("Команды (каждая с новой строки):")
-    imgui.PushItemWidth(540)
-    imgui.InputTextMultiline("##cmds", bufCommands, 4096, imgui.ImVec2(540, 165))
-    imgui.PopItemWidth()
-
-    gradSep()
-
-    imgui.Text("Время запуска (часы ПК):")
-    imgui.PushItemWidth(85)
-    imgui.InputText("##h", bufHour, 8); imgui.SameLine(); imgui.Text(":")
-    imgui.SameLine(); imgui.InputText("##m", bufMin, 8); imgui.SameLine(); imgui.Text(":")
-    imgui.SameLine(); imgui.InputText("##s", bufSec, 8)
-    imgui.PopItemWidth()
-    imgui.Spacing()
-    imgui.Text("Задержка между командами (сек):")
-    imgui.PushItemWidth(140)
-    imgui.InputText("##del", bufDelay, 16)
-    imgui.PopItemWidth()
-    imgui.Spacing()
-
-    if accBtn("СОХРАНИТЬ И АКТИВИРОВАТЬ", imgui.ImVec2(540, 40), 0) then saveSettings() end
-    imgui.Spacing()
-    if accBtn("ЗАПУСТИТЬ СЕЙЧАС", imgui.ImVec2(540, 38), 1) then
-        if not sequenceRunning then
-            storeCurrentProfile()
-            if settingsValid(activeCfg) then lua_thread.create(runSequence, activeCfg)
-            else notify("error", "Сначала сохрани корректные настройки!") end
-        else notify("error", "Последовательность уже выполняется!") end
+    secTitle("МОИ БИНДЫ")
+    imgui.BeginChild("##bind_list", imgui.ImVec2(800, 360), true)
+    if cfg.binds.count == 0 then
+        imgui.TextWrapped("Пока нет созданных биндов. Нажми «Создать новую команду (бинд)».")
     end
-    imgui.Spacing()
-
-    local now = os.date("*t"); local tc = os.clock()
-    imgui.Text("Время:"); imgui.SameLine()
-    local th = 0.65 + 0.08 * math.sin(tc * 0.5)
-    local tr, tg, tb = hsvRgb(th, 0.55, 1.0)
-    imgui.TextColored(imgui.ImVec4(tr,tg,tb,1), string.format("%02d:%02d:%02d", now.hour, now.min, now.sec))
-    imgui.SameLine(0, 25)
-    drawStatusDot(sequenceRunning); imgui.SameLine()
-    if sequenceRunning then
-        imgui.TextColored(imgui.ImVec4(0.25,1,0.5, 0.7+0.3*math.sin(tc*3)), "Выполняется...")
-    else
-        imgui.TextColored(imgui.ImVec4(0.5,0.55,0.65,0.8), "Ожидание")
-    end
-end
-
-local function drawProfileInfo()
-    local p = getProfile(selectedProfile)
-    local ct = decodeFromIni(tostring(p.commands or ""))
-    local cc = #getCommands(ct)
-    local uses = tonumber(p.use_count) or 0
-
-    secTitle("ИНФОРМАЦИЯ")
-    imgui.Text(string.format("Команд: %d  |  Время: %s:%s:%s  |  Задержка: %sс",
-        cc, p.hour, p.min, p.sec, p.delay))
-    imgui.Text(string.format("/time: %s  |  Скриншот: %s%s",
-        isEnabled(p.useTime) and ("ON (после " .. p.timeAfter .. ")") or "OFF",
-        isEnabled(p.useScreenshot) and ("ON (после " .. p.screenshotAfter .. ")") or "OFF",
-        isEnabled(p.useScreenshot) and (" [" .. (p.screenshotFolder or "Собеседование") .. "]") or ""))
-    imgui.Text(string.format("Автозапуск: %s  |  Использований: %d",
-        isEnabled(p.enabled) and "ON" or "OFF", uses))
-    if p.created and p.created ~= "" then
-        imgui.TextColored(imgui.ImVec4(0.5,0.55,0.65,0.8), "Создан: " .. p.created) end
-    if p.last_used and p.last_used ~= "" then
-        imgui.TextColored(imgui.ImVec4(0.5,0.55,0.65,0.8), "Последний запуск: " .. p.last_used) end
-end
-
-local function drawProfilesTab()
-    secTitle("МЕНЕДЖЕР ПРОФИЛЕЙ")
-
-    imgui.BeginChild("##plist", imgui.ImVec2(540, 155), true)
-    for i = 1, cfg.profiles.count do
-        local prof = getProfile(i)
-        local isSel = (selectedProfile == i)
-        local isOn = isEnabled(prof.enabled)
-        local uses = tonumber(prof.use_count) or 0
-        if not isOn then
-            imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.45,0.48,0.55,0.75))
+    for i = 1, cfg.binds.count do
+        local b = getBind(i)
+        if b then
+            local isSelected = selectedBindIndex == i
+            local bindLabel = string.format("%s   /%s##bind_%d", tostring(b.name), tostring(b.triggerCommand), i)
+            -- Ограничиваем ширину строки, чтобы кнопки оставались внутри списка и получали клики.
+            if imgui.Selectable(bindLabel, isSelected, 0, imgui.ImVec2(490, 28)) then
+                selectedBindIndex = i
+            end
+            imgui.SameLine()
+            if imgui.Button("Изменить##edit_bind_" .. tostring(i), imgui.ImVec2(100, 26)) then
+                openBindEditor(i)
+            end
+            imgui.SameLine()
+            if imgui.Button("Удалить##remove_bind_" .. tostring(i), imgui.ImVec2(85, 26)) then
+                bindDeleteIndex = i
+                imgui.OpenPopup("delete_bind_popup")
+            end
         end
-        local label = string.format("%s %d. %s  (%dx)%s##p%d",
-            isOn and "[ON] " or "[OFF]", i, prof.name, uses, isSel and "  <<" or "", i)
-        if imgui.Selectable(label, isSel) then selectProfile(i) end
-        if not isOn then imgui.PopStyleColor() end
     end
     imgui.EndChild()
-
-    if accBtn("ПЕРЕИМЕНОВАТЬ", imgui.ImVec2(170, 34), 0) then
-        setBuffer(bufRenameName, activeCfg.name or ""); imgui.OpenPopup("rename_pop")
+    if selectedBindIndex > 0 and getBind(selectedBindIndex) then
+        local b = getBind(selectedBindIndex)
+        imgui.Text("Вызов: /" .. tostring(b.triggerCommand) .. (trim(tostring(b.triggerArgs or "")) ~= "" and (" " .. tostring(b.triggerArgs)) or " [аргументы]"))
+        imgui.Text("Действий: " .. tostring(#getCommands(decodeFromIni(b.commands or ""))) .. " | Задержка: " .. tostring(b.delay) .. " сек.")
     end
-    imgui.SameLine()
-    if accBtn("КЛОНИРОВАТЬ", imgui.ImVec2(170, 34), 1) then
-        duplicateProfile(selectedProfile)
-    end
-    imgui.SameLine()
-    if redBtn("УДАЛИТЬ", imgui.ImVec2(170, 34)) then
-        profileToDelete = selectedProfile; imgui.OpenPopup("delete_pop")
-    end
-
-    if accBtn("ВВЕРХ", imgui.ImVec2(126, 34), 0) then
-        swapProfiles(selectedProfile, selectedProfile - 1)
-    end
-    imgui.SameLine()
-    if accBtn("ВНИЗ", imgui.ImVec2(126, 34), 1) then
-        swapProfiles(selectedProfile, selectedProfile + 1)
-    end
-    imgui.SameLine()
-    local isAct = isEnabled(activeCfg.enabled)
-    if isAct then
-        if greenBtn(isAct and "АКТИВЕН" or "", imgui.ImVec2(260, 34)) then
-            toggleProfile(selectedProfile)
-        end
-    else
-        if grayBtn("ДЕАКТИВИРОВАН", imgui.ImVec2(260, 34)) then
-            toggleProfile(selectedProfile)
-        end
-    end
-
-    gradSep()
-
-    drawProfileInfo()
-
-    gradSep()
-
-    imgui.Text("Новый профиль:")
-    imgui.PushItemWidth(330)
-    imgui.InputText("##newname", bufProfileName, 128)
-    imgui.PopItemWidth()
-    imgui.SameLine()
-    if accBtn("СОЗДАТЬ", imgui.ImVec2(195, 32), 2) then createProfile() end
-
-    imgui.Spacing()
-
-    if accBtn("ЭКСПОРТ", imgui.ImVec2(260, 34), 0) then
-        setBuffer(bufExportStr, exportProfileStr(selectedProfile))
-        imgui.OpenPopup("export_pop")
-    end
-    imgui.SameLine()
-    if accBtn("ИМПОРТ", imgui.ImVec2(260, 34), 1) then
-        setBuffer(bufImportStr, ""); imgui.OpenPopup("import_pop")
-    end
-
-    if imgui.BeginPopup("rename_pop") then
-        imgui.Text("Новое имя профиля:")
-        imgui.PushItemWidth(300)
-        imgui.InputText("##rnm", bufRenameName, 128)
-        imgui.PopItemWidth()
-        if imgui.Button("ПРИМЕНИТЬ", imgui.ImVec2(300, 33)) then
-            local nn = trim(ffi.string(bufRenameName))
-            if nn ~= "" then renameProfile(selectedProfile, nn); imgui.CloseCurrentPopup() end
-        end
-        imgui.EndPopup()
-    end
-
-    if imgui.BeginPopup("delete_pop") then
-        imgui.Text("Удалить профиль?")
-        imgui.TextColored(imgui.ImVec4(1,0.7,0.3,1), tostring(getProfile(profileToDelete).name))
-        imgui.Spacing()
-        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.65,0.12,0.12,0.85))
-        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.80,0.18,0.18,0.95))
-        imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.55,0.08,0.08,1))
-        if imgui.Button("ДА, УДАЛИТЬ", imgui.ImVec2(140, 30)) then
-            deleteProfile(profileToDelete); imgui.CloseCurrentPopup()
-        end
-        imgui.PopStyleColor(3)
+    if imgui.BeginPopup("delete_bind_popup") then
+        imgui.Text("Удалить выбранный бинд?")
+        if imgui.Button("Удалить", imgui.ImVec2(120, 30)) then deleteBind(bindDeleteIndex); imgui.CloseCurrentPopup() end
         imgui.SameLine()
-        if imgui.Button("ОТМЕНА", imgui.ImVec2(140, 30)) then imgui.CloseCurrentPopup() end
+        if imgui.Button("Отмена", imgui.ImVec2(120, 30)) then imgui.CloseCurrentPopup() end
         imgui.EndPopup()
     end
-
-    if imgui.BeginPopup("export_pop") then
-        imgui.Text("Скопируй строку (Ctrl+A, Ctrl+C):")
-        imgui.PushItemWidth(500)
-        imgui.InputText("##expstr", bufExportStr, ffi.sizeof(bufExportStr),
-            imgui.InputTextFlags.ReadOnly + imgui.InputTextFlags.AutoSelectAll)
-        imgui.PopItemWidth()
-        imgui.EndPopup()
+    if bindEditorOpen then
+        imgui.OpenPopup("bind_editor_popup")
+        bindEditorOpen = false
     end
-
-    if imgui.BeginPopup("import_pop") then
-        imgui.Text("Вставь строку профиля (Ctrl+V):")
-        imgui.PushItemWidth(500)
-        imgui.InputText("##impstr", bufImportStr, ffi.sizeof(bufImportStr))
-        imgui.PopItemWidth()
-        if imgui.Button("ИМПОРТИРОВАТЬ", imgui.ImVec2(300, 33)) then
-            if importProfileStr(ffi.string(bufImportStr)) then imgui.CloseCurrentPopup() end
+    if imgui.BeginPopupModal("bind_editor_popup", nil, imgui.WindowFlags.AlwaysAutoResize) then
+        imgui.Text(editingBindIndex == 0 and "СОЗДАНИЕ НОВОГО БИНДА" or "РЕДАКТИРОВАНИЕ БИНДА")
+        imgui.Text("Название команды:")
+        imgui.SetNextItemWidth(520); imgui.InputText("##bind_name", bindNameBuf, ffi.sizeof(bindNameBuf))
+        imgui.Text("Команда вызова (например /mybind):")
+        imgui.SetNextItemWidth(520); imgui.InputText("##bind_trigger", bindTriggerBuf, ffi.sizeof(bindTriggerBuf))
+        imgui.Text("Шаблон аргументов (необязательно; доступны {args} и {id}):")
+        imgui.SetNextItemWidth(520); imgui.InputText("##bind_args", bindArgsBuf, ffi.sizeof(bindArgsBuf))
+        imgui.Text("Действия при вызове команды — по одному на строку:")
+        imgui.SetNextItemWidth(520); imgui.InputTextMultiline("##bind_actions", bindActionsBuf, ffi.sizeof(bindActionsBuf), imgui.ImVec2(520, 150))
+        imgui.Text("Задержка между действиями (сек.):")
+        imgui.SetNextItemWidth(120); imgui.InputText("##bind_delay", bindDelayBuf, ffi.sizeof(bindDelayBuf))
+        imgui.Checkbox("Отправлять /time", bindUseTime)
+        imgui.SameLine(); imgui.Text("После строки №")
+        imgui.SameLine(); imgui.SetNextItemWidth(65); imgui.InputText("##bind_time_after", bindTimeAfterBuf, ffi.sizeof(bindTimeAfterBuf))
+        imgui.Checkbox("Сделать скриншот", bindUseScreenshot)
+        imgui.Text("После строки № / задержка (мс):")
+        imgui.SetNextItemWidth(65); imgui.InputText("##bind_screen_after", bindScreenshotAfterBuf, ffi.sizeof(bindScreenshotAfterBuf))
+        imgui.SameLine(); imgui.SetNextItemWidth(75); imgui.InputText("##bind_screen_delay", bindScreenshotDelayBuf, ffi.sizeof(bindScreenshotDelayBuf))
+        imgui.Text("Папка скриншотов:")
+        imgui.SetNextItemWidth(300); imgui.InputText("##bind_screen_folder", bindScreenshotFolderBuf, ffi.sizeof(bindScreenshotFolderBuf))
+        if imgui.Button(editingBindIndex == 0 and "СОЗДАТЬ БИНД" or "СОХРАНИТЬ ИЗМЕНЕНИЯ", imgui.ImVec2(250, 34)) then
+            if saveBindFromEditor() then imgui.CloseCurrentPopup() end
         end
+        imgui.SameLine()
+        if imgui.Button("ОТМЕНА", imgui.ImVec2(150, 34)) then imgui.CloseCurrentPopup() end
         imgui.EndPopup()
+    end
+end
+
+local function drawInterviewTab()
+    secTitle("АВТОМАТИЧЕСКОЕ СОБЕСЕДОВАНИЕ")
+    imgui.Text("Фракционный тег: " .. tostring(cfg.general.tag ~= "" and cfg.general.tag or "Не установлен"))
+
+    gradSep()
+    imgui.Text("Забронировать одно собеседование на выбранное время:")
+    local hour = tonumber(cfg.interview.hour) or 12
+    imgui.PushItemWidth(100)
+    if imgui.BeginCombo("##interviewhour", string.format("%02d", hour)) then
+        for h = 0, 23 do
+            local label = string.format("%02d", h)
+            if imgui.Selectable(label, h == hour) then cfg.interview.hour = h; ini.save(cfg, CONFIG_FILE) end
+        end
+        imgui.EndCombo()
+    end
+    imgui.PopItemWidth(); imgui.SameLine(); imgui.Text(":"); imgui.SameLine()
+    local minuteItems = {"00", "10", "20", "30", "40", "50"}
+    local currentMinute = math.floor((tonumber(cfg.interview.minute) or 0) / 10) + 1
+    imgui.PushItemWidth(100)
+    if imgui.BeginCombo("##interviewminute", minuteItems[currentMinute] or "00") then
+        for i, value in ipairs(minuteItems) do
+            if imgui.Selectable(value, i == currentMinute) then cfg.interview.minute = (i - 1) * 10; ini.save(cfg, CONFIG_FILE) end
+        end
+        imgui.EndCombo()
+    end
+    imgui.PopItemWidth()
+    if isEnabled(cfg.interview.booked) then
+        imgui.TextColored(imgui.ImVec4(0.35, 0.9, 0.55, 1), "Забито собеседование на " .. tostring(cfg.interview.bookedAt or ""))
+        if redBtn("ОТМЕНИТЬ ЗАБИВ", imgui.ImVec2(265, 36)) then cfg.interview.booked = "false"; cfg.interview.bookedAt = ""; ini.save(cfg, CONFIG_FILE); notify("info", "Забив собеседования отменён.") end
+    else
+        if greenBtn("ЗАБИТЬ СОБЕСЕДОВАНИЕ", imgui.ImVec2(265, 36)) then
+            cfg.interview.booked = "true"
+            cfg.interview.bookedHour = tonumber(cfg.interview.hour) or 12
+            cfg.interview.bookedMinute = tonumber(cfg.interview.minute) or 0
+            cfg.interview.bookedAt = string.format("%02d:%02d", cfg.interview.bookedHour, cfg.interview.bookedMinute)
+            ini.save(cfg, CONFIG_FILE); notify("success", "Собеседование забито на " .. cfg.interview.bookedAt .. " и будет отправлено один раз.")
+        end
+    end
+    local useTime = ffi.new("bool[1]", isEnabled(cfg.interview.useTime))
+    if imgui.Checkbox("Отправлять /time после собеседования", useTime) then
+        cfg.interview.useTime = tostring(useTime[0])
+    end
+    gradSep()
+    imgui.Text("Шаблон сообщений. Переменные: {tag}, {organization}, {nick}")
+    imgui.PushItemWidth(800)
+    imgui.InputTextMultiline("##lhinterviewtext", interviewBuffer, ffi.sizeof(interviewBuffer), imgui.ImVec2(800, 210))
+    imgui.PopItemWidth()
+    if accBtn("СОХРАНИТЬ СЦЕНАРИЙ", imgui.ImVec2(265, 38), 0) then
+        saveGeneral()
+        cfg.interview.useTime = tostring(useTime[0])
+        ini.save(cfg, CONFIG_FILE)
+        notify("success", "Сценарий собеседования сохранён.")
+    end
+end
+
+local function drawMainTab()
+    secTitle("ГЛАВНОЕ МЕНЮ — ДАННЫЕ ПЕРСОНАЖА")
+    imgui.Text("ВЫБОР ФРАКЦИИ И ФРАКЦИОННОГО ТЕГА")
+    local current = tonumber(cfg.general.faction) or 0
+    imgui.PushItemWidth(740)
+    if imgui.BeginCombo("##mainfactionselect", factionNames[current] or "Выбери свою фракцию") then
+        for i, name in ipairs(factionNames) do
+            if imgui.Selectable(name, i == current) then
+                cfg.general.faction = i
+                cfg.general.tag = factionTags[i]
+                cfg.general.setupComplete = "true"
+                detectedFactionIndex, detectedFaction = i, name
+                ini.save(cfg, CONFIG_FILE)
+            end
+        end
+        imgui.EndCombo()
+    end
+    imgui.PopItemWidth()
+    imgui.Text("Тег: " .. (cfg.general.tag ~= "" and cfg.general.tag or "Не установлен — сообщения с тегом заблокированы"))
+    imgui.Separator()
+    imgui.Text("Ник персонажа: " .. tostring(detectedNick))
+    imgui.Text("Фракция: " .. tostring(detectedFaction) .. "  |  Тег: " .. tostring(cfg.general.tag ~= "" and cfg.general.tag or "Не установлен"))
+    imgui.Text("Введи ник вручную, если нужно заменить определённый:")
+    local manualNick = ffi.new("char[64]", tostring(cfg.general.characterNick or detectedNick or ""))
+    imgui.PushItemWidth(300)
+    if imgui.InputText("##manualnick", manualNick, 64) then cfg.general.characterNick = ffi.string(manualNick) end
+    imgui.PopItemWidth()
+    if accBtn("СОХРАНИТЬ НИК", imgui.ImVec2(200, 34), 0) then
+        local n = trim(ffi.string(manualNick)); if n ~= "" then detectedNick = n; cfg.general.characterNick = n; cfg.general.nickManual = "true"; ini.save(cfg, CONFIG_FILE); notify("success", "Ник сохранён: " .. n) end
+    end
+    -- Кнопка обновления занимает отдельную строку: прежняя ширина 800 px
+    -- вместе с кнопкой сохранения ника выходила за правую границу окна.
+    if accBtn("ОПРЕДЕЛИТЬ / ОБНОВИТЬ ДАННЫЕ", imgui.ImVec2(800, 38), 1) then requestStats() end
+    gradSep()
+    if imgui.CollapsingHeader("ПОЛНЫЕ ДАННЫЕ ИЗ /STATS") then
+        imgui.BeginChild("##characterstats", imgui.ImVec2(810, 300), true)
+        for line in (detectedStatsText .. "\n"):gmatch("(.-)\n") do
+            if trim(line) ~= "" then imgui.TextWrapped(line) end
+        end
+        imgui.EndChild()
     end
 end
 
 local function drawSettingsTab()
-    secTitle("НАСТРОЙКИ АВТОМАТИЗАЦИИ")
+    secTitle("ОБЩИЕ НАСТРОЙКИ LEADER HELPER")
     gradSep()
-
-    imgui.Text("КОМАНДА /time")
-    imgui.Checkbox("Автоматически отправлять /time", checkTime)
-    if checkTime[0] then
-        imgui.Text("После какого сообщения:")
-        imgui.PushItemWidth(140); imgui.InputText("##ta", bufTimeAfter, 16); imgui.PopItemWidth()
+    gradSep()
+    secTitle("ИНТЕРФЕЙС И УПРАВЛЕНИЕ")
+    cfg.ui = cfg.ui or { accent = "Синий", compact = "false" }
+cfg.ui.r = tonumber(cfg.ui.r) or 0.13
+cfg.ui.g = tonumber(cfg.ui.g) or 0.26
+cfg.ui.b = tonumber(cfg.ui.b) or 0.46
+    imgui.Text("Цвет интерфейса — выбери оттенок в палитре:")
+    local colorBuf = ffi.new("float[3]", {cfg.ui.r, cfg.ui.g, cfg.ui.b})
+    if imgui.ColorEdit3("##customaccent", colorBuf) then
+        cfg.ui.r, cfg.ui.g, cfg.ui.b = tonumber(colorBuf[0]), tonumber(colorBuf[1]), tonumber(colorBuf[2])
+        ini.save(cfg, CONFIG_FILE)
     end
+    local compact = ffi.new("bool[1]", isEnabled(cfg.ui.compact))
+    if imgui.Checkbox("Компактный интерфейс", compact) then cfg.ui.compact = tostring(compact[0]); ini.save(cfg, CONFIG_FILE) end
+    imgui.Text("Версия: " .. SCRIPT_VERSION)
     gradSep()
-
-    imgui.Text("СКРИНШОТ")
-    imgui.Checkbox("Автоматически делать скриншот", checkScreenshot)
-    if checkScreenshot[0] then
-        imgui.Text("После какого сообщения:")
-        imgui.PushItemWidth(140); imgui.InputText("##sa", bufScreenshotAfter, 16); imgui.PopItemWidth()
-        imgui.Spacing()
-        imgui.Text("Задержка перед скриншотом (мс):")
-        imgui.PushItemWidth(140); imgui.InputText("##sd", bufScreenshotDelay, 16); imgui.PopItemWidth()
-        local tc = os.clock(); local ih = 0.65 + 0.08 * math.sin(tc * 0.5)
-        local ir,ig,ib = hsvRgb(ih,0.4,0.95)
-        imgui.TextColored(imgui.ImVec4(ir,ig,ib,0.9), "Минимальная задержка: 100 мс")
-        imgui.Spacing()
-        imgui.Text("Папка для скриншотов профиля (например: Собеседования, Инвайты):")
-        imgui.PushItemWidth(360); imgui.InputText("##sf", bufScreenshotFolder, ffi.sizeof(bufScreenshotFolder)); imgui.PopItemWidth()
-        imgui.TextColored(imgui.ImVec4(0.45,0.7,0.95,0.85), "Скриншоты сохранятся в: screens\\Папка\\День недели - Дата")
-    end
-    gradSep()
-
-    if accBtn("СОХРАНИТЬ НАСТРОЙКИ", imgui.ImVec2(540, 40), 0) then
-        storeCurrentProfile()
-        notify("success", "Настройки сохранены!")
+    if accBtn("СОХРАНИТЬ ОБЩИЕ НАСТРОЙКИ", imgui.ImVec2(800, 40), 1) then
+        saveGeneral()
+        notify("success", "Общие настройки сохранены.")
     end
 end
 
 local function drawMenu()
+    local style = imgui.GetStyle()
+    local r, g, b = cfg.ui.r or 0.13, cfg.ui.g or 0.26, cfg.ui.b or 0.46
+    style.Colors[imgui.Col.Button] = imgui.ImVec4(r, g, b, 0.88)
+    style.Colors[imgui.Col.ButtonHovered] = imgui.ImVec4(math.min(1, r + 0.12), math.min(1, g + 0.12), math.min(1, b + 0.12), 0.96)
+    style.Colors[imgui.Col.ButtonActive] = imgui.ImVec4(math.max(0, r - 0.04), math.max(0, g - 0.04), math.max(0, b - 0.04), 1.0)
+    style.Colors[imgui.Col.Header] = imgui.ImVec4(r, g, b, 0.48)
+    style.Colors[imgui.Col.HeaderHovered] = imgui.ImVec4(math.min(1, r + 0.10), math.min(1, g + 0.10), math.min(1, b + 0.10), 0.72)
+    style.Colors[imgui.Col.HeaderActive] = imgui.ImVec4(r, g, b, 0.82)
+    style.Colors[imgui.Col.CheckMark] = imgui.ImVec4(r, g, b, 1.0)
     if myFont then imgui.PushFont(myFont) end
-    imgui.SetNextWindowSize(imgui.ImVec2(600, 780), imgui.Cond.Always)
+    local compactUi = cfg.ui and isEnabled(cfg.ui.compact)
+    imgui.SetNextWindowSize(imgui.ImVec2(860, compactUi and 720 or 900), imgui.Cond.Always)
     imgui.Begin("Leader Helper", showMenu, imgui.WindowFlags.NoResize)
 
     drawAnimBg()
     drawTabBar()
 
-    if currentTab == 1 then drawEditorTab()
-    elseif currentTab == 2 then drawProfilesTab()
+    if currentTab == 1 then drawMainTab()
+    elseif currentTab == 2 then
+        drawEditorTab()
+    elseif currentTab == 3 then drawInterviewTab()
     else drawSettingsTab() end
+
+    imgui.End()
+    if myFont then imgui.PopFont() end
+end
+
+local function drawSetupWindow()
+    if not setupOpen[0] then return end
+    if myFont then imgui.PushFont(myFont) end
+
+    local sw, sh = getScreenResolution()
+    imgui.SetNextWindowSize(imgui.ImVec2(500, 300), imgui.Cond.Always)
+    imgui.SetNextWindowPos(imgui.ImVec2(sw / 2, sh / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+    local flags = imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoCollapse
+    imgui.Begin("Первоначальная настройка Leader Helper", setupOpen, flags)
+
+    imgui.Text("ПЕРЕД НАЧАЛОМ РАБОТЫ НУЖНО НАСТРОИТЬ ФРАКЦИЮ")
+    imgui.Separator()
+    imgui.Spacing()
+
+    if statsRequestActive or statsRequestPending then
+        imgui.Text("Ожидание ответа /stats...")
+    end
+    imgui.TextWrapped(setupStatus)
+    imgui.Spacing()
+
+    if imgui.Button((statsRequestActive or statsRequestPending) and "ОЖИДАНИЕ..." or "Настроить автоматически через /stats", imgui.ImVec2(460, 42)) then
+        if not statsRequestActive and not statsRequestPending then
+            statsSetupFlow = true
+            setupStatus = "Отправляю /stats и анализирую ответ..."
+            requestStats()
+        end
+    end
+
+    if imgui.Button("ЗАКРЫТЬ", imgui.ImVec2(460, 34)) then
+        setupOpen[0] = false
+    end
 
     imgui.End()
     if myFont then imgui.PopFont() end
@@ -1850,8 +2224,42 @@ function main()
             closeRadial()
         end
 
+        if setupOpen[0] then
+            setupOpen[0] = false
+            return
+        end
+
         showMenu[0] = not showMenu[0]
+        if showMenu[0] and cfg.general.setupComplete ~= "true" then currentTab = 1 end
     end)
+
+                                                                  
+    registerBindCommand = function(bindIndex)
+        local bind = getBind(bindIndex)
+        if not bind then return end
+        local commandName = trim(tostring(bind.triggerCommand or "")):gsub("^/", "")
+        if commandName == "" or not commandName:match("^[%w_]+$") then return end
+        if sampUnregisterChatCommand then pcall(sampUnregisterChatCommand, commandName) end
+        sampRegisterChatCommand(commandName, function(param)
+            local selected = getBind(bindIndex)
+            if not selected then return end
+            if sequenceRunning then notify("error", "Дождись завершения текущего бинда."); return end
+            local supplied = trim(tostring(param or ""))
+            local playerId = supplied:match("^(%d+)") or supplied
+            local argTemplate = tostring(selected.triggerArgs or "")
+            if trim(argTemplate) == "" then argTemplate = supplied end
+            argTemplate = argTemplate:gsub("{args}", function() return supplied end)
+                :gsub("{id}", function() return playerId end)
+            local runBind = {}
+            for k, v in pairs(selected) do runBind[k] = v end
+            runBind.bindIndex = bindIndex
+            runBind.commands = encodeForIni(decodeFromIni(tostring(selected.commands or ""))
+                :gsub("{args}", function() return argTemplate end)
+                :gsub("{id}", function() return playerId end))
+            lua_thread.create(function() runSequence(runBind) end)
+        end)
+    end
+    for bindIndex = 1, cfg.binds.count do registerBindCommand(bindIndex) end
 
     sampRegisterChatCommand("lh", function(param)
         local id = tonumber(trim(param or ""))
@@ -1867,6 +2275,7 @@ function main()
         end
 
         showMenu[0] = false
+        setupOpen[0] = false
 
         radialPlayerId = id
         radialMode = "menu"
@@ -1878,37 +2287,27 @@ function main()
     while true do
         wait(100)
 
-        if not sequenceRunning then
-            local ok, err = pcall(function()
-                local count = tonumber(cfg.profiles.count) or 0
-                if count < 1 then count = 1; cfg.profiles.count = 1 end
-                local now = os.date("*t")
-                for i = 1, count do
-                    local profile = getProfile(i)
-                    if isEnabled(profile.enabled) then
-                        local h, m, s = tonumber(profile.hour), tonumber(profile.min), tonumber(profile.sec)
-                        if validTime(h, m, s) and now.hour == h and now.min == m and now.sec == s then
-                            local cKey = string.format("%d|%s|%02d:%02d:%02d", i, os.date("%Y%m%d"), h, m, s)
-                            if lastSentKey ~= cKey then
-                                if settingsValid(profile) then
-                                    lastSentKey = cKey
-                                    selectedProfile = i; activeCfg = profile; loadBuffers()
-                                    lua_thread.create(runSequence, profile)
-                                    break
-                                end
-                            end
-                        end
-                    end
-                end
-            end)
-
-            if not ok then
-                local now = os.clock()
-                if now - lastErrorAt > 5 then
-                    lastErrorAt = now
-                    sampAddChatMessage("[Leader Helper] Ошибка в цикле: "..tostring(err), -1)
-                end
-            end
+        if statsRequestPending and not statsRequestActive then
+            statsRequestPending = false
+            statsRequestActive = true
+            statsCapture = true
+            statsLines = {}
+            statsRequestStarted = os.clock()
+            sampSendChat("/stats")
         end
+
+        if statsRequestActive and (os.clock() - statsRequestStarted) >= 4.0 then
+            finishStatsRequest()
+        end
+
+        local interviewNow = os.date("*t")
+        if isEnabled(cfg.interview.booked) and not interviewRunning
+            and interviewNow.hour == (tonumber(cfg.interview.bookedHour) or tonumber(cfg.interview.hour) or 12)
+            and interviewNow.min == (tonumber(cfg.interview.bookedMinute) or tonumber(cfg.interview.minute) or 0)
+            and interviewNow.sec <= 2 then
+            local ikey = os.date("%Y%m%d") .. string.format("%02d:%02d", interviewNow.hour, interviewNow.min)
+            if lastInterviewKey ~= ikey then lastInterviewKey = ikey; saveGeneral(); startInterview() end
+        end
+
     end
 end
