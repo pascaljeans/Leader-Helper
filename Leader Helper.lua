@@ -8,7 +8,7 @@ local encoding = require 'encoding'
 local lfs = require 'lfs'
 local sampev = require 'samp.events'
 
-local SCRIPT_VERSION = "0.9.2"
+local SCRIPT_VERSION = "1.0.0"
 local UPDATE_URL_SCRIPT = "https://raw.githubusercontent.com/pascaljeans/Leader-Helper/refs/heads/main/Leader%20Helper.lua"
 
 local updateAvailable    = ffi.new('bool[1]', false)
@@ -513,6 +513,7 @@ local setupStatus = "Нужно определить фракцию персон
                                                                                         
 local showMenu
 local setupOpen = ffi.new("bool[1]", false)
+local factionNoticeOpen = ffi.new("bool[1]", false)
 local interviewStatus = "Ожидание"
 local function saveGeneral()
     cfg.general.tag = cfg.general.faction and (factionTags[cfg.general.faction] or "") or ""
@@ -606,6 +607,9 @@ local function finishStatsRequest()
         notify("info", "Не удалось прочитать фракцию из /stats.")
     end
     statsSetupFlow = false
+    -- Окно первичной проверки закрывается после завершения чтения /stats,
+    -- независимо от того, удалось ли распознать фракцию.
+    factionNoticeOpen[0] = false
 
     local statsUtf8 = ansiToUtf8(all):gsub("{%x%x%x%x%x%x}", "")
     local statsName = statsUtf8:match("[Ии]мя:%s*%[?([%w_]+)")
@@ -941,6 +945,10 @@ for i = 1, 25 do
     }
 end
 local tabIndicatorX = -1
+local tabIndicatorW = 0
+local tabIndicatorLastTime = os.clock()
+local sidebarIndicatorY = -1
+local sidebarIndicatorLastTime = os.clock()
 
 showMenu                = ffi.new('bool[1]', false)
 local currentTab         = 1
@@ -1154,21 +1162,44 @@ cfg.ui.b = tonumber(cfg.ui.b) or 0.46
 imgui.OnInitialize(function()
     myFont = nil
     local s = imgui.GetStyle()
-    s.WindowRounding = 14.0;  s.FrameRounding = 8.0
-    s.ChildRounding = 10.0;   s.PopupRounding = 10.0
-    s.ScrollbarRounding = 8.0; s.GrabRounding = 8.0
-    s.WindowBorderSize = 0.0;  s.FrameBorderSize = 0.0; s.PopupBorderSize = 0.0
-    s.WindowPadding = imgui.ImVec2(18, 16)
-    s.FramePadding  = imgui.ImVec2(10, 8)
-    s.ItemSpacing   = imgui.ImVec2(9, 8)
-    s.ItemInnerSpacing = imgui.ImVec2(6, 6)
+    s.WindowRounding = 18.0;  s.FrameRounding = 9.0
+    s.ChildRounding = 16.0;   s.PopupRounding = 14.0
+    s.ScrollbarRounding = 10.0; s.GrabRounding = 10.0
+    s.WindowBorderSize = 0;  s.FrameBorderSize = 0; s.PopupBorderSize = 0; s.ChildBorderSize = 0
+    s.WindowPadding = imgui.ImVec2(22, 20)
+    s.FramePadding  = imgui.ImVec2(13, 10)
+    s.ItemSpacing   = imgui.ImVec2(10, 10)
+    s.ItemInnerSpacing = imgui.ImVec2(8, 7)
 
-    s.Colors[imgui.Col.WindowBg]      = imgui.ImVec4(0.055, 0.065, 0.095, 0.94)
+    s.Colors[imgui.Col.WindowBg]      = imgui.ImVec4(0.035, 0.045, 0.070, 0.985)
     s.Colors[imgui.Col.TitleBg]       = imgui.ImVec4(0.045, 0.055, 0.085, 0.98)
     s.Colors[imgui.Col.TitleBgActive] = imgui.ImVec4(0.065, 0.080, 0.120, 0.98)
-    s.Colors[imgui.Col.FrameBg]        = imgui.ImVec4(0.075, 0.095, 0.145, 0.70)
-    s.Colors[imgui.Col.FrameBgHovered] = imgui.ImVec4(0.115, 0.155, 0.235, 0.80)
-    s.Colors[imgui.Col.FrameBgActive]  = imgui.ImVec4(0.145, 0.195, 0.295, 0.90)
+    s.Colors[imgui.Col.FrameBg]        = imgui.ImVec4(0.075, 0.095, 0.145, 0.96)
+    s.Colors[imgui.Col.FrameBgHovered] = imgui.ImVec4(0.115, 0.155, 0.235, 1.00)
+    s.Colors[imgui.Col.FrameBgActive]  = imgui.ImVec4(0.145, 0.195, 0.295, 1.00)
+    s.Colors[imgui.Col.Text]           = imgui.ImVec4(0.88, 0.92, 0.98, 1.00)
+    s.Colors[imgui.Col.TextDisabled]   = imgui.ImVec4(0.48, 0.55, 0.67, 1.00)
+    s.Colors[imgui.Col.Border]         = imgui.ImVec4(0.20, 0.31, 0.47, 0.0)
+    s.Colors[imgui.Col.Separator]      = imgui.ImVec4(0.20, 0.35, 0.54, 0.58)
+    s.Colors[imgui.Col.SeparatorHovered] = imgui.ImVec4(0.30, 0.58, 0.88, 0.78)
+    s.Colors[imgui.Col.SeparatorActive]  = imgui.ImVec4(0.34, 0.64, 0.98, 1.00)
+    s.Colors[imgui.Col.Button]         = imgui.ImVec4(0.15, 0.31, 0.53, 0.96)
+    s.Colors[imgui.Col.ButtonHovered] = imgui.ImVec4(0.21, 0.43, 0.70, 1.00)
+    s.Colors[imgui.Col.ButtonActive]  = imgui.ImVec4(0.10, 0.24, 0.42, 1.00)
+    s.Colors[imgui.Col.Header]         = imgui.ImVec4(0.13, 0.27, 0.46, 0.70)
+    s.Colors[imgui.Col.HeaderHovered] = imgui.ImVec4(0.19, 0.38, 0.61, 0.86)
+    s.Colors[imgui.Col.HeaderActive]  = imgui.ImVec4(0.16, 0.34, 0.57, 1.00)
+    s.Colors[imgui.Col.CheckMark]     = imgui.ImVec4(0.42, 0.76, 1.00, 1.00)
+    s.Colors[imgui.Col.SliderGrab]    = imgui.ImVec4(0.30, 0.57, 0.86, 1.00)
+    s.Colors[imgui.Col.SliderGrabActive] = imgui.ImVec4(0.43, 0.72, 1.00, 1.00)
+    s.Colors[imgui.Col.ScrollbarBg]   = imgui.ImVec4(0.025, 0.035, 0.055, 0.80)
+    s.Colors[imgui.Col.ScrollbarGrab] = imgui.ImVec4(0.18, 0.29, 0.44, 0.90)
+    s.Colors[imgui.Col.ScrollbarGrabHovered] = imgui.ImVec4(0.25, 0.42, 0.62, 1.00)
+    s.Colors[imgui.Col.ScrollbarGrabActive] = imgui.ImVec4(0.31, 0.52, 0.76, 1.00)
+    s.Colors[imgui.Col.PopupBg]        = imgui.ImVec4(0.045, 0.060, 0.090, 0.99)
+    s.Colors[imgui.Col.ChildBg]        = imgui.ImVec4(0.055, 0.070, 0.105, 0.94)
+    s.GrabMinSize = 14.0
+    s.IndentSpacing = 22.0
     local accent = {0.13, 0.26, 0.46}
     if cfg.ui.accent == "Фиолетовый" then accent = {0.34, 0.18, 0.52}
     elseif cfg.ui.accent == "Зелёный" then accent = {0.12, 0.38, 0.27}
@@ -1497,49 +1528,369 @@ local function runSequence(profile)
     sequenceRunning = false
 end
 
+local function getAccent()
+    return tonumber(cfg.ui.r) or 0.13, tonumber(cfg.ui.g) or 0.26, tonumber(cfg.ui.b) or 0.46
+end
+-- Небольшая общая пульсация акцентного цвета связывает кнопки, иконки и подсветку.
+local function accentPulse()
+    return 0.012 + 0.012 * (0.5 + 0.5 * math.sin(os.clock() * 1.65))
+end
+local function accentColor(alpha, lift)
+    local r, g, b = getAccent()
+    lift = (lift or 0) + accentPulse()
+    return rgba(math.min(1, r + lift), math.min(1, g + lift), math.min(1, b + lift), alpha or 1)
+end
+-- TextColored in this mimgui build requires ImVec4, while draw-list colors use packed ImU32.
+local function accentVec4(alpha, lift)
+    local r, g, b = getAccent()
+    lift = (lift or 0) + accentPulse()
+    return imgui.ImVec4(math.min(1, r + lift), math.min(1, g + lift), math.min(1, b + lift), alpha or 1)
+end
+local function animateLastItem(key)
+    -- Без прямоугольной рамки поверх кнопки: подсветка задаётся только цветом
+    -- ButtonHovered, поэтому не появляется квадратный контур при наведении.
+end
 local function drawAnimBg()
-                                                                               
+    -- Единая цельная подложка: базовый цвет совпадает с WindowBg,
+    -- а мягкий градиент рисуется внутри неё, не создавая отдельных полос.
+    local dl = imgui.GetWindowDrawList()
+    local wp, ws = imgui.GetWindowPos(), imgui.GetWindowSize()
+    local t = os.clock()
+    local r, g, b = getAccent()
+    local pulse = 0.5 + 0.5 * math.sin(t * 0.42)
+    local left, top = wp.x, wp.y
+    local right, bottom = wp.x + ws.x, wp.y + ws.y
+    local radius = 18.0
+
+    -- Нейтральная тёмная база слегка окрашена выбранным акцентом.
+    local baseR = 0.026 + r * 0.030
+    local baseG = 0.032 + g * 0.030
+    local baseB = 0.048 + b * 0.034
+    dl:AddRectFilled(imgui.ImVec2(left, top), imgui.ImVec2(right, bottom),
+        rgba(baseR, baseG, baseB, 1.0), radius)
+
+    -- Нежный диагональный цветовой переход. Поля оставлены внутри базы,
+    -- поэтому у скруглений и по краям не проступает чужой тёмный фон.
+    local shift = math.sin(t * 0.20) * 0.035
+    local x1, y1 = left + 7, top + 7
+    local x2, y2 = right - 7, bottom - 7
+    local c1 = rgba(0.030 + r * (0.075 + shift), 0.037 + g * (0.075 + shift), 0.055 + b * (0.080 + shift), 1)
+    local c2 = rgba(0.024 + r * 0.040, 0.031 + g * 0.040, 0.048 + b * 0.045, 1)
+    local c3 = rgba(0.030 + r * 0.095, 0.037 + g * 0.095, 0.055 + b * 0.100, 1)
+    local c4 = rgba(0.026 + r * 0.052, 0.033 + g * 0.052, 0.050 + b * 0.058, 1)
+    dl:AddRectFilledMultiColor(imgui.ImVec2(x1, y1), imgui.ImVec2(x2, y2), c1, c2, c3, c4)
+
+    -- Медленно движущееся широкое свечение, без ярких цветных прямоугольников.
+    local glowX = left + ws.x * (0.22 + 0.12 * math.sin(t * 0.16))
+    dl:AddRectFilled(imgui.ImVec2(glowX, top + 10),
+        imgui.ImVec2(glowX + ws.x * 0.34, bottom - 10),
+        rgba(0.045 + r * 0.035, 0.052 + g * 0.035, 0.070 + b * 0.040, 0.10 + pulse * 0.035), 16.0)
+
+    -- Тонкий световой проход по всему окну.
+    local sweepX = left + ((t * 18) % (math.max(1, ws.x) + 180)) - 90
+    dl:AddLine(imgui.ImVec2(sweepX, top + 8), imgui.ImVec2(sweepX + 125, bottom - 8),
+        accentColor(0.045 + pulse * 0.025, 0.10), 2.0)
 end
-local function gradSep()
-    imgui.Spacing()
-    imgui.Separator()
-    imgui.Spacing()
-end
-local function secTitle(text)
-    -- ImGui window font scaling is local to this draw call; reset immediately
-    -- so only section headings are enlarged.
-    imgui.SetWindowFontScale(1.22)
-    imgui.TextColored(imgui.ImVec4(0.45, 0.72, 1.0, 1.0), tostring(text))
-    imgui.SetWindowFontScale(1.0)
-end
-local function accBtn(text, size, variant)
-    return imgui.Button(tostring(text), size)
-end
-local function redBtn(text, size)
-    return imgui.Button(tostring(text), size)
-end
-local function greenBtn(text, size)
-    return imgui.Button(tostring(text), size)
-end
-local function grayBtn(text, size)
-    return imgui.Button(tostring(text), size)
-end
-local function drawTabBar()
-    local names = {"Главное меню", "Биндер", "Собеседование", "Настройки"}
-    for idx, name in ipairs(names) do
-        if idx > 1 then imgui.SameLine() end
-        local selected = (idx == currentTab)
-        if selected then
-            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.16, 0.32, 0.52, 1.0))
+
+local cardSerial = 0
+function cardBegin(title, subtitle, height)
+    cardSerial = cardSerial + 1
+    local dl = imgui.GetWindowDrawList()
+    dl:ChannelsSplit(2)
+    dl:ChannelsSetCurrent(1)
+    imgui.BeginGroup()
+    imgui.Dummy(imgui.ImVec2(1, 6))
+    imgui.Indent(12)
+    if title and title ~= "" then
+        local ar, ag, ab = getAccent()
+        imgui.SetWindowFontScale(1.10)
+        imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(math.min(1, ar + 0.35), math.min(1, ag + 0.35), math.min(1, ab + 0.35), 1))
+        imgui.Text(tostring(title))
+        imgui.PopStyleColor()
+        imgui.SetWindowFontScale(1.0)
+        if subtitle and subtitle ~= "" then
+            imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.62, 0.68, 0.78, 1))
+            imgui.TextWrapped(tostring(subtitle))
+            imgui.PopStyleColor()
         end
-        if imgui.Button(name, imgui.ImVec2(190, 38)) then currentTab = idx end
-        if selected then imgui.PopStyleColor() end
+        imgui.Dummy(imgui.ImVec2(1, 4))
     end
-    imgui.Separator()
 end
-local function drawStatusDot(running)
-    imgui.Text(running and "[●]" or "[○]")
+
+function cardEnd()
+    imgui.Unindent(12)
+    imgui.Dummy(imgui.ImVec2(1, 8))
+    imgui.EndGroup()
+    local pmin = imgui.GetItemRectMin()
+    local pmax = imgui.GetItemRectMax()
+    local cardRight = math.max(pmax.x, pmin.x + imgui.GetContentRegionAvail().x)
+    local dl = imgui.GetWindowDrawList()
+    local r, g, b = getAccent()
+    dl:ChannelsSetCurrent(0)
+    dl:AddRectFilled(
+        imgui.ImVec2(pmin.x, pmin.y),
+        imgui.ImVec2(cardRight, pmax.y),
+        rgba(0.045 + r * 0.08, 0.055 + g * 0.08, 0.082 + b * 0.09, 0.78),
+        10.0, 15
+    )
+    dl:AddRect(
+        imgui.ImVec2(pmin.x, pmin.y),
+        imgui.ImVec2(cardRight, pmax.y),
+        rgba(r, g, b, 0.28),
+        10.0, 15, 1.0
+    )
+    dl:ChannelsMerge()
+    imgui.Dummy(imgui.ImVec2(1, 6))
 end
+
+local function gradSep()
+    imgui.Dummy(imgui.ImVec2(1, 8))
+end
+
+local function secTitle(text)
+    local dl = imgui.GetWindowDrawList()
+    local p = imgui.GetCursorScreenPos()
+    local availW = imgui.GetContentRegionAvail().x
+    local ar, ag, ab = getAccent()
+    dl:AddRectFilled(imgui.ImVec2(p.x, p.y + 3), imgui.ImVec2(p.x + 5, p.y + 21), rgba(ar, ag, ab, 1.0), 2.5)
+    imgui.SetCursorPosX(imgui.GetCursorPosX() + 12)
+    imgui.SetWindowFontScale(1.18)
+    imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.95, 0.97, 1.0, 1))
+    imgui.Text(tostring(text))
+    imgui.PopStyleColor()
+    imgui.SetWindowFontScale(1.0)
+    local line = imgui.GetCursorScreenPos()
+    dl:AddRectFilledMultiColor(
+        imgui.ImVec2(p.x, line.y + 3),
+        imgui.ImVec2(p.x + math.max(120, availW), line.y + 4.5),
+        rgba(ar, ag, ab, 0.65), rgba(ar, ag, ab, 0.05),
+        rgba(ar, ag, ab, 0.05), rgba(ar, ag, ab, 0.65)
+    )
+    imgui.Dummy(imgui.ImVec2(1, 10))
+end
+
+function metricCard(label, value, hint, width)
+    local dl = imgui.GetWindowDrawList()
+    local ar, ag, ab = getAccent()
+    dl:ChannelsSplit(2)
+    dl:ChannelsSetCurrent(1)
+    imgui.BeginGroup()
+    imgui.Dummy(imgui.ImVec2(1, 6))
+    imgui.Indent(16)
+    imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(math.min(1, ar + 0.38), math.min(1, ag + 0.38), math.min(1, ab + 0.38), 1))
+    imgui.Text(tostring(label))
+    imgui.PopStyleColor()
+    imgui.SetWindowFontScale(1.35)
+    imgui.TextWrapped(tostring(value))
+    imgui.SetWindowFontScale(1.0)
+    if hint and hint ~= "" then
+        imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.65, 0.72, 0.82, 1))
+        imgui.TextDisabled(tostring(hint))
+        imgui.PopStyleColor()
+    end
+    imgui.Unindent(16)
+    imgui.Dummy(imgui.ImVec2(1, 8))
+    imgui.EndGroup()
+    local pmin = imgui.GetItemRectMin()
+    local pmax = imgui.GetItemRectMax()
+    local availW = imgui.GetContentRegionAvail().x
+    local cardRight = math.max(pmax.x, pmin.x + availW)
+    dl:ChannelsSetCurrent(0)
+    dl:AddRectFilledMultiColor(
+        imgui.ImVec2(pmin.x, pmin.y),
+        imgui.ImVec2(cardRight, pmax.y),
+        rgba(0.05 + ar * 0.16, 0.06 + ag * 0.16, 0.10 + ab * 0.18, 0.90),
+        rgba(0.03 + ar * 0.06, 0.04 + ag * 0.06, 0.06 + ab * 0.08, 0.80),
+        rgba(0.03 + ar * 0.06, 0.04 + ag * 0.06, 0.06 + ab * 0.08, 0.80),
+        rgba(0.05 + ar * 0.16, 0.06 + ag * 0.16, 0.10 + ab * 0.18, 0.90)
+    )
+    dl:AddRectFilled(imgui.ImVec2(pmin.x, pmin.y + 4), imgui.ImVec2(pmin.x + 4, pmax.y - 4), rgba(ar, ag, ab, 1.0), 2.0)
+    dl:AddRect(imgui.ImVec2(pmin.x, pmin.y), imgui.ImVec2(cardRight, pmax.y), rgba(ar, ag, ab, 0.32), 10.0, 15, 1.0)
+    dl:ChannelsMerge()
+    imgui.Dummy(imgui.ImVec2(1, 8))
+end
+
+local function drawActionIcon(dl, kind, x, y, col)
+    local function line(x1,y1,x2,y2,w) dl:AddLine(imgui.ImVec2(x1,y1),imgui.ImVec2(x2,y2),col,w or 1.8) end
+    if kind == "save" then
+        dl:AddRect(imgui.ImVec2(x-7,y-7),imgui.ImVec2(x+7,y+7),col,2,0,1.7)
+        dl:AddRectFilled(imgui.ImVec2(x-4,y-7),imgui.ImVec2(x+3,y-2),col,1)
+        dl:AddRect(imgui.ImVec2(x-4,y+1),imgui.ImVec2(x+4,y+6),col,1,0,1.4)
+    elseif kind == "back" then
+        line(x+6,y,x-6,y,2); line(x-6,y,x,y-6,2); line(x-6,y,x,y+6,2)
+    elseif kind == "sync" then
+        dl:AddCircle(imgui.ImVec2(x,y),6,col,20,1.8)
+        line(x+2,y-7,x+7,y-7,1.8); line(x+7,y-7,x+7,y-2,1.8)
+    elseif kind == "delete" then
+        line(x-6,y-5,x+6,y-5,1.8); line(x-3,y-7,x+3,y-7,1.8)
+        dl:AddRect(imgui.ImVec2(x-5,y-4),imgui.ImVec2(x+5,y+7),col,1,0,1.7)
+        line(x-2,y-1,x-2,y+4,1.3); line(x+2,y-1,x+2,y+4,1.3)
+    elseif kind == "edit" then
+        line(x-6,y+6,x+5,y-5,3); line(x+4,y-6,x+7,y-3,2)
+        line(x-7,y+7,x-3,y+6,1.5)
+    elseif kind == "add" then
+        line(x-6,y,x+6,y,2.2); line(x,y-6,x,y+6,2.2)
+    elseif kind == "close" then
+        line(x-5,y-5,x+5,y+5,2); line(x+5,y-5,x-5,y+5,2)
+    elseif kind == "download" then
+        line(x,y-7,x,y+3,2); line(x-4,y-1,x,y+4,2); line(x+4,y-1,x,y+4,2)
+        line(x-6,y+7,x+6,y+7,1.8)
+    elseif kind == "upload" then
+        line(x,y+6,x,y-4,2); line(x-4,y,x,y-5,2); line(x+4,y,x,y-5,2)
+        line(x-6,y+7,x+6,y+7,1.8)
+    else
+        dl:AddCircle(imgui.ImVec2(x,y),5.5,col,18,1.8)
+        dl:AddCircleFilled(imgui.ImVec2(x,y),1.8,col,12)
+    end
+end
+
+local function buttonIconKind(text)
+    local u = tostring(text):upper()
+    local code = u:match("^%[([^%]]+)%]")
+    if code then
+        if code == "SAVE" then return "save" end
+        if code == "BACK" or code == "LATER" then return "back" end
+        if code == "SYNC" or code == "UP" then return "sync" end
+        if code == "X" then return "close" end
+        if code == "DEL" or code == "DELETE" then return "delete" end
+        if code == "EDIT" then return "edit" end
+        if code == "IMPORT" or code == "DOWN" then return "download" end
+        if code == "EXPORT" then return "upload" end
+        if code == "+" or code == "ADD" or code == "CREATE" then return "add" end
+        return "action"
+    end
+    if u:find("СОХРАН") or u:find("SAVE") then return "save" end
+    if u:find("ОТМЕН") or u:find("НАЗАД") then return "back" end
+    if u:find("УДАЛ") or u:find("ОЧИСТ") then return "delete" end
+    if u:find("ДОБАВ") or u:find("СОЗДАТ") or u:find("ЗАБИТЬ") then return "add" end
+    if u:find("ОБНОВ") or u:find("ОПРЕДЕЛИТ") then return "sync" end
+    return "action"
+end
+
+local function styledButton(text, size, color, hover, active)
+    local rawText = tostring(text)
+    local code = rawText:match("^%[[^%]]+%]%s*")
+    local displayText = code and rawText:gsub("^%[[^%]]+%]%s*", "", 1) or rawText
+    local kind = buttonIconKind(rawText)
+    local w = size and size.x or 0
+    local h = size and size.y or 36
+    if w <= 0 then w = imgui.GetContentRegionAvail().x end
+    if h <= 0 then h = 36 end
+
+    local r, g, b = getAccent()
+    local function clamp(v) return math.max(0, math.min(1, v)) end
+    local btnCol = color or imgui.ImVec4(clamp(r * 0.78 + 0.035), clamp(g * 0.78 + 0.035), clamp(b * 0.78 + 0.035), 1)
+    local hovCol = hover or imgui.ImVec4(clamp(r * 0.94 + 0.06), clamp(g * 0.94 + 0.06), clamp(b * 0.94 + 0.06), 1)
+    local actCol = active or imgui.ImVec4(clamp(r * 0.65), clamp(g * 0.65), clamp(b * 0.65), 1)
+
+    imgui.PushStyleColor(imgui.Col.Button, btnCol)
+    imgui.PushStyleColor(imgui.Col.ButtonHovered, hovCol)
+    imgui.PushStyleColor(imgui.Col.ButtonActive, actCol)
+    local clicked = imgui.Button("   " .. displayText, imgui.ImVec2(w, h))
+    local pmin = imgui.GetItemRectMin()
+    local pmax = imgui.GetItemRectMax()
+    local dl = imgui.GetWindowDrawList()
+    dl:AddRect(pmin, pmax, rgba(1, 1, 1, imgui.IsItemHovered() and 0.20 or 0.08), 6.0, 15, 1.0)
+    drawActionIcon(dl, kind, pmin.x + 17, (pmin.y + pmax.y) * 0.5, rgba(0.95, 0.97, 1.0, 1))
+    imgui.PopStyleColor(3)
+    return clicked
+end
+
+local function accBtn(text, size, variant)
+    local r, g, b = getAccent()
+    local function clamp(v) return math.max(0, math.min(1, v)) end
+    return styledButton(text, size,
+        imgui.ImVec4(clamp(r * 0.78 + 0.035), clamp(g * 0.78 + 0.035), clamp(b * 0.78 + 0.035), 0.96),
+        imgui.ImVec4(clamp(r * 0.94 + 0.06), clamp(g * 0.94 + 0.06), clamp(b * 0.94 + 0.06), 1.0),
+        imgui.ImVec4(clamp(r * 0.65), clamp(g * 0.65), clamp(b * 0.65), 1.0))
+end
+
+local function redBtn(text, size)
+    return styledButton(text, size,
+        imgui.ImVec4(0.68, 0.16, 0.20, 0.94),
+        imgui.ImVec4(0.84, 0.22, 0.27, 1.0),
+        imgui.ImVec4(0.52, 0.11, 0.14, 1.0))
+end
+
+local function greenBtn(text, size)
+    return styledButton(text, size,
+        imgui.ImVec4(0.14, 0.54, 0.34, 0.94),
+        imgui.ImVec4(0.18, 0.68, 0.43, 1.0),
+        imgui.ImVec4(0.10, 0.42, 0.26, 1.0))
+end
+
+local function grayBtn(text, size)
+    return styledButton(text, size,
+        imgui.ImVec4(0.18, 0.21, 0.27, 0.94),
+        imgui.ImVec4(0.25, 0.29, 0.37, 1.0),
+        imgui.ImVec4(0.13, 0.15, 0.20, 1.0))
+end
+
+local function drawTabIcon(dl, idx, x, y, active)
+    -- Векторные иконки сохраняют один нейтральный цвет при любом состоянии кнопки.
+    local col = rgba(0.72, 0.78, 0.88, 1)
+    local function line(x1, y1, x2, y2, thick) dl:AddLine(imgui.ImVec2(x1,y1), imgui.ImVec2(x2,y2), col, thick or 1.8) end
+    if idx == 1 then -- дом
+        line(x-8,y, x,y-7, 2); line(x,y-7, x+8,y, 2)
+        dl:AddRect(imgui.ImVec2(x-6,y), imgui.ImVec2(x+6,y+8), col, 1.5, 0, 1.8)
+        line(x-1,y+8,x-1,y+3,1.5); line(x+2,y+8,x+2,y+3,1.5)
+    elseif idx == 2 then -- binder / документ
+        dl:AddRect(imgui.ImVec2(x-7,y-8), imgui.ImVec2(x+7,y+8), col, 2, 0, 1.8)
+        line(x-3,y-3,x+4,y-3,1.5); line(x-3,y+1,x+4,y+1,1.5); line(x-3,y+5,x+2,y+5,1.5)
+        line(x-9,y-5,x-9,y+5,1.5)
+    elseif idx == 3 then -- собеседование
+        dl:AddCircle(imgui.ImVec2(x,y-4), 3.2, col, 16, 1.8)
+        dl:AddCircle(imgui.ImVec2(x-6,y-1), 2.0, col, 12, 1.5)
+        dl:AddCircle(imgui.ImVec2(x+6,y-1), 2.0, col, 12, 1.5)
+        line(x-6,y+7,x-5,y+4,1.8); line(x-5,y+4,x,y+2,1.8); line(x,y+2,x+5,y+4,1.8); line(x+5,y+4,x+6,y+7,1.8)
+        line(x-10,y+6,x-8,y+3,1.4); line(x+8,y+3,x+10,y+6,1.4)
+    else -- настройки / шестерёнка
+        dl:AddCircle(imgui.ImVec2(x,y), 6.0, col, 20, 1.8)
+        dl:AddCircle(imgui.ImVec2(x,y), 2.2, col, 16, 1.6)
+        for a=0,7 do
+            local ang=a*math.pi/4
+            line(x+math.cos(ang)*7.5,y+math.sin(ang)*7.5,x+math.cos(ang)*9.5,y+math.sin(ang)*9.5,1.8)
+        end
+    end
+end
+
+local function drawTabBar()
+    local labels = {"Главная", "Биндер", "Собеседование", "Настройки"}
+    local widths = {112, 104, 170, 128}
+    local avail = imgui.GetContentRegionAvail()
+    local gap = 10
+    local total = widths[1] + widths[2] + widths[3] + widths[4] + gap * 3
+    local scale = math.min(1, math.max(0.70, (avail.x - 8) / total))
+    local dl = imgui.GetWindowDrawList()
+    local targetX, targetW, targetY = nil, nil, nil
+    for idx, label in ipairs(labels) do
+        if idx > 1 then imgui.SameLine(0, gap * scale) end
+        local selected = idx == currentTab
+        local before = imgui.GetCursorScreenPos()
+        local w = widths[idx] * scale
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0, 0, 0, 0))
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, accentVec4(0.13, 0.08))
+        imgui.PushStyleColor(imgui.Col.ButtonActive, accentVec4(0.19, 0.06))
+        imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.92, 0.94, 0.97, 1))
+        if imgui.Button("       " .. label, imgui.ImVec2(w, 31)) then currentTab = idx end
+        imgui.PopStyleColor(4)
+        drawTabIcon(dl, idx, before.x + 17, before.y + 15, selected)
+        if selected then targetX, targetW, targetY = before.x + 3, w - 6, before.y + 29 end
+    end
+    if targetX then
+        local now = os.clock()
+        local dt = math.min(0.05, math.max(0, now - (tabIndicatorLastTime or now)))
+        tabIndicatorLastTime = now
+        local blend = 1 - math.exp(-dt * 15)
+        if tabIndicatorX < 0 then tabIndicatorX, tabIndicatorW = targetX, targetW end
+        tabIndicatorX = tabIndicatorX + (targetX - tabIndicatorX) * blend
+        tabIndicatorW = tabIndicatorW + (targetW - tabIndicatorW) * blend
+        dl:AddLine(imgui.ImVec2(tabIndicatorX, targetY), imgui.ImVec2(tabIndicatorX + tabIndicatorW, targetY), accentColor(0.16, 0.30), 5.0)
+        dl:AddLine(imgui.ImVec2(tabIndicatorX, targetY), imgui.ImVec2(tabIndicatorX + tabIndicatorW, targetY), accentColor(0.94, 0.22), 2.0)
+    end
+    imgui.Dummy(imgui.ImVec2(1, 0))
+end
+
 local bindEditorOpen = false
 local editingBindIndex = 0
 local selectedBindIndex = 0
@@ -1555,6 +1906,7 @@ local bindScreenshotFolderBuf = ffi.new("char[128]")
 local bindUseTime = ffi.new("bool[1]", false)
 local bindUseScreenshot = ffi.new("bool[1]", false)
 local bindDeleteIndex = 0
+local bindDeletePopupPending = false
 local registerBindCommand
 
 local function openBindEditor(index)
@@ -1629,113 +1981,210 @@ local function saveBindFromEditor()
 end
 
 local function deleteBind(index)
-    local b = getBind(index)
-    if not b then return end
+    index = tonumber(index)
+    if not index or index < 1 or index > cfg.binds.count then
+        notify("error", "Не удалось удалить бинд: неверный индекс.")
+        return false
+    end
+    local removed = getBind(index)
+    if not removed then return false end
+
+    -- Сначала снимаем ВСЕ зарегистрированные команды, затем сдвигаем записи
+    -- и заново создаём обработчики: callback каждого бинда хранит свой индекс.
     if sampUnregisterChatCommand then
         for i = 1, cfg.binds.count do
             local old = getBind(i)
-            local oldCommand = old and trim(tostring(old.triggerCommand or "")):gsub("^/", "") or ""
-            if oldCommand ~= "" then pcall(sampUnregisterChatCommand, oldCommand) end
+            local command = old and trim(tostring(old.triggerCommand or "")):gsub("^/", "") or ""
+            if command ~= "" then pcall(sampUnregisterChatCommand, command) end
         end
     end
-    for i = index, cfg.binds.count - 1 do cfg["bind" .. tostring(i)] = cfg["bind" .. tostring(i + 1)] end
+    for i = index, cfg.binds.count - 1 do
+        cfg["bind" .. tostring(i)] = cfg["bind" .. tostring(i + 1)]
+    end
     cfg["bind" .. tostring(cfg.binds.count)] = nil
     cfg.binds.count = math.max(0, cfg.binds.count - 1)
+
     if selectedBindIndex == index then selectedBindIndex = 0
     elseif selectedBindIndex > index then selectedBindIndex = selectedBindIndex - 1 end
+    if editingBindIndex == index then bindEditorOpen = false; editingBindIndex = 0
+    elseif editingBindIndex > index then editingBindIndex = editingBindIndex - 1 end
+
+    ini.save(cfg, CONFIG_FILE)
     if registerBindCommand then
         for i = 1, cfg.binds.count do registerBindCommand(i) end
     end
-    ini.save(cfg, CONFIG_FILE)
-    notify("success", "Бинд удалён.")
+    notify("success", "Бинд «" .. tostring(removed.name or "") .. "» удалён.")
+    return true
 end
 
+local LH_UI = {}
+
 local function drawEditorTab()
-    secTitle("КОМАНДЫ И БИНДЫ")
-    imgui.TextWrapped("Создай отдельный бинд: задай его название, команду вызова, аргументы и последовательность действий. После сохранения он сразу доступен в чате.")
-    imgui.Spacing()
-    if accBtn("+ СОЗДАТЬ НОВУЮ КОМАНДУ (БИНД)", imgui.ImVec2(800, 42), 0) then openBindEditor(0) end
+    cardBegin("СТАТИСТИКА БИНДЕРА", "Твои персональные команды быстрого вызова.", 82)
+    imgui.SetWindowFontScale(1.55)
+    imgui.Text(tostring(cfg.binds.count))
+    imgui.SetWindowFontScale(1.0)
+    imgui.SameLine()
+    imgui.TextDisabled("СОЗДАНО КОМАНД")
+    cardEnd()
+    local contentWidth = imgui.GetContentRegionAvail().x
+    -- Summary card is rendered above; keep the list focused on actual commands.
+    local createWidth = imgui.GetContentRegionAvail().x
+    if accBtn("[+]  СОЗДАТЬ НОВУЮ КОМАНДУ (БИНД)", imgui.ImVec2(createWidth, 42), 0) then openBindEditor(0) end
     gradSep()
     secTitle("МОИ БИНДЫ")
-    imgui.BeginChild("##bind_list", imgui.ImVec2(800, 360), true)
+    if not LH_UI.bindSearchBuf then
+        LH_UI.bindSearchBuf = ffi.new("char[64]", "")
+    end
+    imgui.SetNextItemWidth(-1)
+    imgui.InputTextWithHint("##bind_search", "Поиск бинда по названию или /команде...", LH_UI.bindSearchBuf, 64)
+    local bindFilter = trim(ffi.string(LH_UI.bindSearchBuf)):lower()
     if cfg.binds.count == 0 then
-        imgui.TextWrapped("Пока нет созданных биндов. Нажми «Создать новую команду (бинд)».")
+        imgui.TextDisabled("У вас пока нет сохранённых биндов. Нажмите кнопку выше, чтобы создать первый.")
     end
     for i = 1, cfg.binds.count do
         local b = getBind(i)
         if b then
+            local bName = tostring(b.name or ""):lower()
+            local bCmd = tostring(b.triggerCommand or ""):lower()
+            local matches = (bindFilter == "") or bName:find(bindFilter, 1, true) or bCmd:find(bindFilter, 1, true)
+            if matches then
             local isSelected = selectedBindIndex == i
             local bindLabel = string.format("%s   /%s##bind_%d", tostring(b.name), tostring(b.triggerCommand), i)
-            -- Ограничиваем ширину строки, чтобы кнопки оставались внутри списка и получали клики.
-            if imgui.Selectable(bindLabel, isSelected, 0, imgui.ImVec2(490, 28)) then
+            -- Ширина строки вычисляется от доступной ширины списка; кнопки не вылезают за край.
+            local rowWidth = imgui.GetContentRegionAvail().x
+            local actionWidth, removeWidth = 94, 76
+            local labelWidth = math.max(90, rowWidth - actionWidth - removeWidth - 18)
+            if imgui.Selectable(bindLabel, isSelected, 0, imgui.ImVec2(labelWidth, 29)) then
                 selectedBindIndex = i
             end
-            imgui.SameLine()
-            if imgui.Button("Изменить##edit_bind_" .. tostring(i), imgui.ImVec2(100, 26)) then
+            imgui.SameLine(0, 5)
+            if accBtn("Изменить##edit_bind_" .. tostring(i), imgui.ImVec2(actionWidth, 29), 0) then
                 openBindEditor(i)
             end
-            imgui.SameLine()
-            if imgui.Button("Удалить##remove_bind_" .. tostring(i), imgui.ImVec2(85, 26)) then
+            imgui.SameLine(0, 5)
+            if redBtn("Удалить##remove_bind_" .. tostring(i), imgui.ImVec2(removeWidth, 29)) then
                 bindDeleteIndex = i
-                imgui.OpenPopup("delete_bind_popup")
+                bindDeletePopupPending = true
+            end
             end
         end
     end
-    imgui.EndChild()
     if selectedBindIndex > 0 and getBind(selectedBindIndex) then
         local b = getBind(selectedBindIndex)
         imgui.Text("Вызов: /" .. tostring(b.triggerCommand) .. (trim(tostring(b.triggerArgs or "")) ~= "" and (" " .. tostring(b.triggerArgs)) or " [аргументы]"))
         imgui.Text("Действий: " .. tostring(#getCommands(decodeFromIni(b.commands or ""))) .. " | Задержка: " .. tostring(b.delay) .. " сек.")
     end
-    if imgui.BeginPopup("delete_bind_popup") then
-        imgui.Text("Удалить выбранный бинд?")
-        if imgui.Button("Удалить", imgui.ImVec2(120, 30)) then deleteBind(bindDeleteIndex); imgui.CloseCurrentPopup() end
-        imgui.SameLine()
-        if imgui.Button("Отмена", imgui.ImVec2(120, 30)) then imgui.CloseCurrentPopup() end
-        imgui.EndPopup()
+    -- Popup открываем уже в родительском окне: раньше OpenPopup вызывался
+    -- внутри BeginChild, а BeginPopup — снаружи, из-за разных ID-стеков.
+    if bindDeletePopupPending then
+        imgui.OpenPopup("delete_bind_confirm_modal")
+        bindDeletePopupPending = false
     end
-    if bindEditorOpen then
-        imgui.OpenPopup("bind_editor_popup")
-        bindEditorOpen = false
-    end
-    if imgui.BeginPopupModal("bind_editor_popup", nil, imgui.WindowFlags.AlwaysAutoResize) then
-        imgui.Text(editingBindIndex == 0 and "СОЗДАНИЕ НОВОГО БИНДА" or "РЕДАКТИРОВАНИЕ БИНДА")
-        imgui.Text("Название команды:")
-        imgui.SetNextItemWidth(520); imgui.InputText("##bind_name", bindNameBuf, ffi.sizeof(bindNameBuf))
-        imgui.Text("Команда вызова (например /mybind):")
-        imgui.SetNextItemWidth(520); imgui.InputText("##bind_trigger", bindTriggerBuf, ffi.sizeof(bindTriggerBuf))
-        imgui.Text("Шаблон аргументов (необязательно; доступны {args} и {id}):")
-        imgui.SetNextItemWidth(520); imgui.InputText("##bind_args", bindArgsBuf, ffi.sizeof(bindArgsBuf))
-        imgui.Text("Действия при вызове команды — по одному на строку:")
-        imgui.SetNextItemWidth(520); imgui.InputTextMultiline("##bind_actions", bindActionsBuf, ffi.sizeof(bindActionsBuf), imgui.ImVec2(520, 150))
-        imgui.Text("Задержка между действиями (сек.):")
-        imgui.SetNextItemWidth(120); imgui.InputText("##bind_delay", bindDelayBuf, ffi.sizeof(bindDelayBuf))
-        imgui.Checkbox("Отправлять /time", bindUseTime)
-        imgui.SameLine(); imgui.Text("После строки №")
-        imgui.SameLine(); imgui.SetNextItemWidth(65); imgui.InputText("##bind_time_after", bindTimeAfterBuf, ffi.sizeof(bindTimeAfterBuf))
-        imgui.Checkbox("Сделать скриншот", bindUseScreenshot)
-        imgui.Text("После строки № / задержка (мс):")
-        imgui.SetNextItemWidth(65); imgui.InputText("##bind_screen_after", bindScreenshotAfterBuf, ffi.sizeof(bindScreenshotAfterBuf))
-        imgui.SameLine(); imgui.SetNextItemWidth(75); imgui.InputText("##bind_screen_delay", bindScreenshotDelayBuf, ffi.sizeof(bindScreenshotDelayBuf))
-        imgui.Text("Папка скриншотов:")
-        imgui.SetNextItemWidth(300); imgui.InputText("##bind_screen_folder", bindScreenshotFolderBuf, ffi.sizeof(bindScreenshotFolderBuf))
-        if imgui.Button(editingBindIndex == 0 and "СОЗДАТЬ БИНД" or "СОХРАНИТЬ ИЗМЕНЕНИЯ", imgui.ImVec2(250, 34)) then
-            if saveBindFromEditor() then imgui.CloseCurrentPopup() end
+    if imgui.BeginPopupModal("delete_bind_confirm_modal", nil, imgui.WindowFlags.AlwaysAutoResize) then
+        local deleting = getBind(bindDeleteIndex)
+        imgui.TextWrapped("Удалить бинд «" .. tostring(deleting and deleting.name or "неизвестно") .. "»?\nЭто действие нельзя отменить.")
+        imgui.Spacing()
+        if redBtn("[X]  УДАЛИТЬ##confirm_bind_delete", imgui.ImVec2(155, 36)) then
+            deleteBind(bindDeleteIndex)
+            bindDeleteIndex = 0
+            imgui.CloseCurrentPopup()
         end
         imgui.SameLine()
-        if imgui.Button("ОТМЕНА", imgui.ImVec2(150, 34)) then imgui.CloseCurrentPopup() end
+        if grayBtn("[BACK]  ОТМЕНА##cancel_bind_delete", imgui.ImVec2(135, 36)) then
+            bindDeleteIndex = 0
+            imgui.CloseCurrentPopup()
+        end
         imgui.EndPopup()
     end
+
+end
+
+
+local function drawBindEditorPopup()
+    -- Используем обычное отдельное окно вместо BeginPopupModal:
+    -- в некоторых сборках mimgui popup, открытый из дочерней вкладки,
+    -- теряет ID-контекст и кнопка выглядит нажатой, но окно не появляется.
+    if not bindEditorOpen then return end
+
+    local sw, sh = getScreenResolution()
+    imgui.SetNextWindowSize(imgui.ImVec2(680, 700), imgui.Cond.FirstUseEver)
+    imgui.SetNextWindowPos(imgui.ImVec2(sw * 0.5, sh * 0.5),
+        imgui.Cond.Appearing, imgui.ImVec2(0.5, 0.5))
+
+    local visible = imgui.Begin("Редактор бинда###bind_editor_window", nil,
+        imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse)
+    if visible then
+        local dl = imgui.GetWindowDrawList()
+        local wp, ws = imgui.GetWindowPos(), imgui.GetWindowSize()
+        local ar, ag, ab = getAccent()
+        dl:AddRectFilled(wp, imgui.ImVec2(wp.x + ws.x, wp.y + ws.y),
+            rgba(0.024 + ar * 0.16, 0.028 + ag * 0.16, 0.042 + ab * 0.18, 0.97), 14.0, 15)
+        dl:AddRect(wp, imgui.ImVec2(wp.x + ws.x, wp.y + ws.y),
+            rgba(ar, ag, ab, 0.35), 14.0, 15, 1.2)
+
+        imgui.SetCursorPos(imgui.ImVec2(18, 14))
+        imgui.Text(editingBindIndex == 0 and "СОЗДАНИЕ НОВОГО БИНДА" or "РЕДАКТИРОВАНИЕ БИНДА")
+
+        local popupWidth = imgui.GetWindowSize().x
+        imgui.SetCursorPos(imgui.ImVec2(popupWidth - 44, 8))
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.20, 0.08, 0.12, 0.95))
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.78, 0.20, 0.25, 1))
+        imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.58, 0.12, 0.17, 1))
+        local closePos = imgui.GetCursorScreenPos()
+        local closeEditor = imgui.Button("##bind_editor_close", imgui.ImVec2(28, 28))
+        local closeDl = imgui.GetWindowDrawList()
+        closeDl:AddLine(imgui.ImVec2(closePos.x + 9, closePos.y + 9), imgui.ImVec2(closePos.x + 19, closePos.y + 19), 0xFFECECF5, 2)
+        closeDl:AddLine(imgui.ImVec2(closePos.x + 19, closePos.y + 9), imgui.ImVec2(closePos.x + 9, closePos.y + 19), 0xFFECECF5, 2)
+        imgui.PopStyleColor(3)
+        if closeEditor then bindEditorOpen = false end
+
+        imgui.SetCursorPos(imgui.ImVec2(16, 46))
+        imgui.BeginChild("##bind_editor_body", imgui.ImVec2(-16, -62), true)
+        imgui.Text("Название команды")
+        imgui.SetNextItemWidth(-1); imgui.InputText("##bind_name", bindNameBuf, ffi.sizeof(bindNameBuf))
+        imgui.Spacing()
+        imgui.Text("Команда вызова (например /mybind)")
+        imgui.SetNextItemWidth(-1); imgui.InputText("##bind_trigger", bindTriggerBuf, ffi.sizeof(bindTriggerBuf))
+        imgui.Spacing()
+        imgui.Text("Аргументы (необязательно; доступны {args} и {id})")
+        imgui.SetNextItemWidth(-1); imgui.InputText("##bind_args", bindArgsBuf, ffi.sizeof(bindArgsBuf))
+        imgui.Spacing()
+        imgui.Text("Действия при вызове — одна команда на строку")
+        imgui.SetNextItemWidth(-1); imgui.InputTextMultiline("##bind_actions", bindActionsBuf, ffi.sizeof(bindActionsBuf), imgui.ImVec2(-1, 150))
+        imgui.Spacing()
+        imgui.Text("Задержка между командами, сек.")
+        imgui.SetNextItemWidth(130); imgui.InputText("##bind_delay", bindDelayBuf, ffi.sizeof(bindDelayBuf))
+        imgui.Separator()
+        imgui.Checkbox("Отправлять /time", bindUseTime)
+        imgui.SameLine(260); imgui.Text("После строки №")
+        imgui.SameLine(); imgui.SetNextItemWidth(90); imgui.InputText("##bind_time_after", bindTimeAfterBuf, ffi.sizeof(bindTimeAfterBuf))
+        imgui.Spacing()
+        imgui.Checkbox("Сделать скриншот", bindUseScreenshot)
+        imgui.Text("Скриншот: строка № / задержка (мс)")
+        imgui.SetNextItemWidth(110); imgui.InputText("##bind_screen_after", bindScreenshotAfterBuf, ffi.sizeof(bindScreenshotAfterBuf))
+        imgui.SameLine(); imgui.SetNextItemWidth(120); imgui.InputText("##bind_screen_delay", bindScreenshotDelayBuf, ffi.sizeof(bindScreenshotDelayBuf))
+        imgui.Text("Папка скриншотов")
+        imgui.SetNextItemWidth(-1); imgui.InputText("##bind_screen_folder", bindScreenshotFolderBuf, ffi.sizeof(bindScreenshotFolderBuf))
+        imgui.EndChild()
+
+        imgui.SetCursorPos(imgui.ImVec2(16, imgui.GetWindowSize().y - 48))
+        if greenBtn(editingBindIndex == 0 and "СОЗДАТЬ БИНД" or "СОХРАНИТЬ ИЗМЕНЕНИЯ", imgui.ImVec2(310, 36)) then
+            if saveBindFromEditor() then bindEditorOpen = false end
+        end
+        imgui.SameLine(0, 12)
+        if grayBtn("ОТМЕНА", imgui.ImVec2(170, 36)) then bindEditorOpen = false end
+    end
+    imgui.End()
 end
 
 local function drawInterviewTab()
-    secTitle("АВТОМАТИЧЕСКОЕ СОБЕСЕДОВАНИЕ")
-    imgui.Text("Фракционный тег: " .. tostring(cfg.general.tag ~= "" and cfg.general.tag or "Не установлен"))
-
-    gradSep()
-    imgui.Text("Забронировать одно собеседование на выбранное время:")
+    cardBegin("РАСПИСАНИЕ", "", 154)
     local hour = tonumber(cfg.interview.hour) or 12
-    imgui.PushItemWidth(100)
+    local minuteItems = {"00", "10", "20", "30", "40", "50"}
+    local currentMinute = math.floor((tonumber(cfg.interview.minute) or 0) / 10) + 1
+    imgui.Text("Время объявления")
+    imgui.PushItemWidth(105)
     if imgui.BeginCombo("##interviewhour", string.format("%02d", hour)) then
         for h = 0, 23 do
             local label = string.format("%02d", h)
@@ -1743,10 +2192,11 @@ local function drawInterviewTab()
         end
         imgui.EndCombo()
     end
-    imgui.PopItemWidth(); imgui.SameLine(); imgui.Text(":"); imgui.SameLine()
-    local minuteItems = {"00", "10", "20", "30", "40", "50"}
-    local currentMinute = math.floor((tonumber(cfg.interview.minute) or 0) / 10) + 1
-    imgui.PushItemWidth(100)
+    imgui.PopItemWidth()
+    imgui.SameLine()
+    imgui.Text(":")
+    imgui.SameLine()
+    imgui.PushItemWidth(105)
     if imgui.BeginCombo("##interviewminute", minuteItems[currentMinute] or "00") then
         for i, value in ipairs(minuteItems) do
             if imgui.Selectable(value, i == currentMinute) then cfg.interview.minute = (i - 1) * 10; ini.save(cfg, CONFIG_FILE) end
@@ -1754,40 +2204,62 @@ local function drawInterviewTab()
         imgui.EndCombo()
     end
     imgui.PopItemWidth()
+    imgui.SameLine()
     if isEnabled(cfg.interview.booked) then
-        imgui.TextColored(imgui.ImVec4(0.35, 0.9, 0.55, 1), "Забито собеседование на " .. tostring(cfg.interview.bookedAt or ""))
-        if redBtn("ОТМЕНИТЬ ЗАБИВ", imgui.ImVec2(265, 36)) then cfg.interview.booked = "false"; cfg.interview.bookedAt = ""; ini.save(cfg, CONFIG_FILE); notify("info", "Забив собеседования отменён.") end
+        imgui.TextColored(imgui.ImVec4(0.35, 0.85, 0.60, 1), "СОБЕСЕДОВАНИЕ ЗАБИТО")
     else
-        if greenBtn("ЗАБИТЬ СОБЕСЕДОВАНИЕ", imgui.ImVec2(265, 36)) then
+        imgui.TextDisabled("НЕ ЗАБИТО")
+    end
+    if isEnabled(cfg.interview.booked) then
+        imgui.Text("Запланировано на " .. tostring(cfg.interview.bookedAt or ""))
+        if redBtn("[X]  СНЯТЬ СОБЕСЕДОВАНИЕ", imgui.ImVec2(230, 36)) then
+            cfg.interview.booked = "false"; cfg.interview.bookedAt = ""; ini.save(cfg, CONFIG_FILE)
+            notify("info", "Собеседование снято.")
+        end
+    else
+        if greenBtn("[+]  ЗАБИТЬ СОБЕСЕДОВАНИЕ", imgui.ImVec2(250, 36)) then
             cfg.interview.booked = "true"
             cfg.interview.bookedHour = tonumber(cfg.interview.hour) or 12
             cfg.interview.bookedMinute = tonumber(cfg.interview.minute) or 0
             cfg.interview.bookedAt = string.format("%02d:%02d", cfg.interview.bookedHour, cfg.interview.bookedMinute)
-            ini.save(cfg, CONFIG_FILE); notify("success", "Собеседование забито на " .. cfg.interview.bookedAt .. " и будет отправлено один раз.")
+            ini.save(cfg, CONFIG_FILE)
+            notify("success", "Собеседование забито на " .. cfg.interview.bookedAt .. ".")
         end
     end
+    cardEnd()
+
+    cardBegin("ДОПОЛНИТЕЛЬНО", "", 82)
     local useTime = ffi.new("bool[1]", isEnabled(cfg.interview.useTime))
     if imgui.Checkbox("Отправлять /time после собеседования", useTime) then
-        cfg.interview.useTime = tostring(useTime[0])
+        cfg.interview.useTime = tostring(useTime[0]); ini.save(cfg, CONFIG_FILE)
     end
-    gradSep()
-    imgui.Text("Шаблон сообщений. Переменные: {tag}, {organization}, {nick}")
-    imgui.PushItemWidth(800)
-    imgui.InputTextMultiline("##lhinterviewtext", interviewBuffer, ffi.sizeof(interviewBuffer), imgui.ImVec2(800, 210))
+    imgui.TextDisabled("Фракционный тег: " .. tostring(cfg.general.tag ~= "" and cfg.general.tag or "не установлен"))
+    cardEnd()
+
+    cardBegin("СЦЕНАРИЙ", "", 0)
+    local interviewWidth = imgui.GetContentRegionAvail().x
+    imgui.PushItemWidth(interviewWidth)
+    imgui.InputTextMultiline("##lhinterviewtext", interviewBuffer, ffi.sizeof(interviewBuffer), imgui.ImVec2(interviewWidth, 142))
     imgui.PopItemWidth()
-    if accBtn("СОХРАНИТЬ СЦЕНАРИЙ", imgui.ImVec2(265, 38), 0) then
+    if accBtn("[SAVE]  СОХРАНИТЬ СЦЕНАРИЙ", imgui.ImVec2(-1, 39), 0) then
         saveGeneral()
         cfg.interview.useTime = tostring(useTime[0])
         ini.save(cfg, CONFIG_FILE)
         notify("success", "Сценарий собеседования сохранён.")
     end
+    cardEnd()
 end
 
 local function drawMainTab()
-    secTitle("ГЛАВНОЕ МЕНЮ — ДАННЫЕ ПЕРСОНАЖА")
-    imgui.Text("ВЫБОР ФРАКЦИИ И ФРАКЦИОННОГО ТЕГА")
+    local faction = tonumber(cfg.general.faction) or 0
+    local factionName = factionNames[faction] or "Фракция не выбрана"
+    local factionTag = cfg.general.tag ~= "" and cfg.general.tag or "—"
+    imgui.Dummy(imgui.ImVec2(1, 4))
+    metricCard("П Е Р С О Н А Ж", detectedNick, factionName)
+
+    cardBegin("ФРАКЦИЯ И ТЕГ", "Выбери свою организацию для автоматического тега в /gov и /lmenu.", 0)
     local current = tonumber(cfg.general.faction) or 0
-    imgui.PushItemWidth(740)
+    imgui.PushItemWidth(-1)
     if imgui.BeginCombo("##mainfactionselect", factionNames[current] or "Выбери свою фракцию") then
         for i, name in ipairs(factionNames) do
             if imgui.Selectable(name, i == current) then
@@ -1801,85 +2273,334 @@ local function drawMainTab()
         imgui.EndCombo()
     end
     imgui.PopItemWidth()
-    imgui.Text("Тег: " .. (cfg.general.tag ~= "" and cfg.general.tag or "Не установлен — сообщения с тегом заблокированы"))
-    imgui.Separator()
-    imgui.Text("Ник персонажа: " .. tostring(detectedNick))
-    imgui.Text("Фракция: " .. tostring(detectedFaction) .. "  |  Тег: " .. tostring(cfg.general.tag ~= "" and cfg.general.tag or "Не установлен"))
-    imgui.Text("Введи ник вручную, если нужно заменить определённый:")
-    local manualNick = ffi.new("char[64]", tostring(cfg.general.characterNick or detectedNick or ""))
-    imgui.PushItemWidth(300)
-    if imgui.InputText("##manualnick", manualNick, 64) then cfg.general.characterNick = ffi.string(manualNick) end
+    imgui.Text("Текущий тег:")
+    imgui.SameLine()
+    imgui.TextColored(accentVec4(1, 0.10), factionTag)
+    cardEnd()
+
+    cardBegin("НИКНЕЙМ ПЕРСОНАЖА", "Используется в отыгровках и шаблонах.", 0)
+    if not LH_UI.manualNickBuf then
+        LH_UI.manualNickBuf = ffi.new("char[64]", tostring(cfg.general.characterNick or detectedNick or ""))
+    end
+    imgui.PushItemWidth(-1)
+    if imgui.InputText("##manualnick", LH_UI.manualNickBuf, 64) then cfg.general.characterNick = ffi.string(LH_UI.manualNickBuf) end
     imgui.PopItemWidth()
-    if accBtn("СОХРАНИТЬ НИК", imgui.ImVec2(200, 34), 0) then
-        local n = trim(ffi.string(manualNick)); if n ~= "" then detectedNick = n; cfg.general.characterNick = n; cfg.general.nickManual = "true"; ini.save(cfg, CONFIG_FILE); notify("success", "Ник сохранён: " .. n) end
-    end
-    -- Кнопка обновления занимает отдельную строку: прежняя ширина 800 px
-    -- вместе с кнопкой сохранения ника выходила за правую границу окна.
-    if accBtn("ОПРЕДЕЛИТЬ / ОБНОВИТЬ ДАННЫЕ", imgui.ImVec2(800, 38), 1) then requestStats() end
-    gradSep()
-    if imgui.CollapsingHeader("ПОЛНЫЕ ДАННЫЕ ИЗ /STATS") then
-        imgui.BeginChild("##characterstats", imgui.ImVec2(810, 300), true)
-        for line in (detectedStatsText .. "\n"):gmatch("(.-)\n") do
-            if trim(line) ~= "" then imgui.TextWrapped(line) end
+    if accBtn("[SAVE]  СОХРАНИТЬ НИК", imgui.ImVec2(205, 36), 0) then
+        local n = trim(ffi.string(LH_UI.manualNickBuf))
+        if n ~= "" then
+            detectedNick = n; cfg.general.characterNick = n; cfg.general.nickManual = "true"
+            ini.save(cfg, CONFIG_FILE); notify("success", "Ник сохранён: " .. n)
         end
-        imgui.EndChild()
     end
+    cardEnd()
+
+    cardBegin("БЫСТРЫЕ ДЕЙСТВИЯ", "Мгновенный вызов основных команд лидера.", 0)
+    local qw = math.max(120, (imgui.GetContentRegionAvail().x - 16) / 2)
+    if accBtn("/members — Состав онлайн", imgui.ImVec2(qw, 36), 0) then
+        sampSendChat("/members")
+    end
+    imgui.SameLine(0, 8)
+    if accBtn("/lmenu — Меню лидера", imgui.ImVec2(qw, 36), 0) then
+        sampSendChat("/lmenu")
+    end
+    if accBtn("/time — Точное время", imgui.ImVec2(qw, 36), 0) then
+        sampSendChat("/time")
+    end
+    imgui.SameLine(0, 8)
+    if accBtn("/stats — Статистика", imgui.ImVec2(qw, 36), 0) then
+        sampSendChat("/stats")
+    end
+    cardEnd()
 end
 
 local function drawSettingsTab()
-    secTitle("ОБЩИЕ НАСТРОЙКИ LEADER HELPER")
-    gradSep()
-    gradSep()
-    secTitle("ИНТЕРФЕЙС И УПРАВЛЕНИЕ")
-    cfg.ui = cfg.ui or { accent = "Синий", compact = "false" }
-cfg.ui.r = tonumber(cfg.ui.r) or 0.13
-cfg.ui.g = tonumber(cfg.ui.g) or 0.26
-cfg.ui.b = tonumber(cfg.ui.b) or 0.46
-    imgui.Text("Цвет интерфейса — выбери оттенок в палитре:")
+    cfg.ui = cfg.ui or { accent = "Синий" }
+    cfg.ui.r = tonumber(cfg.ui.r) or 0.13
+    cfg.ui.g = tonumber(cfg.ui.g) or 0.26
+    cfg.ui.b = tonumber(cfg.ui.b) or 0.46
+
+    cardBegin("АКЦЕНТНЫЙ ЦВЕТ", "Цвет влияет на навигацию, кнопки, индикаторы и декоративные элементы.", 132)
     local colorBuf = ffi.new("float[3]", {cfg.ui.r, cfg.ui.g, cfg.ui.b})
-    if imgui.ColorEdit3("##customaccent", colorBuf) then
+    if imgui.ColorEdit3("Цвет интерфейса##customaccent", colorBuf) then
         cfg.ui.r, cfg.ui.g, cfg.ui.b = tonumber(colorBuf[0]), tonumber(colorBuf[1]), tonumber(colorBuf[2])
         ini.save(cfg, CONFIG_FILE)
     end
-    local compact = ffi.new("bool[1]", isEnabled(cfg.ui.compact))
-    if imgui.Checkbox("Компактный интерфейс", compact) then cfg.ui.compact = tostring(compact[0]); ini.save(cfg, CONFIG_FILE) end
-    imgui.Text("Версия: " .. SCRIPT_VERSION)
-    gradSep()
-    if accBtn("СОХРАНИТЬ ОБЩИЕ НАСТРОЙКИ", imgui.ImVec2(800, 40), 1) then
+    imgui.SameLine()
+    imgui.TextColored(accentVec4(1, 0.12), "LIVE PREVIEW")
+    cardEnd()
+
+    cardBegin("ПОВЕДЕНИЕ ИНТЕРФЕЙСА", "Изменения внешнего вида применяются сразу, без перезапуска скрипта.", 62)
+    cardEnd()
+
+    cardBegin("ИНФОРМАЦИЯ ОБ АККАУНТЕ", "Обнови данные персонажа и автоматически определи фракцию через статистику аккаунта.", 96)
+    if accBtn((statsRequestActive or statsRequestPending) and "[WAIT]  ОЖИДАНИЕ /STATS..." or "[SYNC]  ОБНОВИТЬ ИНФОРМАЦИЮ /STATS", imgui.ImVec2(-1, 39), 0) then
+        if not statsRequestActive and not statsRequestPending then
+            statsSetupFlow = false
+            setupStatus = "Запрашиваю статистику аккаунта..."
+            requestStats()
+        end
+    end
+    if statsRequestActive or statsRequestPending then
+        imgui.TextDisabled("Ожидание ответа сервера...")
+    else
+        imgui.TextDisabled("Текущая фракция: " .. tostring(factionNames[tonumber(cfg.general.faction) or 0] or "Не определена"))
+    end
+    cardEnd()
+
+    cardBegin("СОХРАНЕНИЕ", "Сохрани общие параметры персонажа и интерфейса.", 83)
+    if accBtn("[SAVE]  СОХРАНИТЬ НАСТРОЙКИ", imgui.ImVec2(-1, 39), 1) then
         saveGeneral()
         notify("success", "Общие настройки сохранены.")
     end
+    cardEnd()
+
+    cardBegin("ОБНОВЛЕНИЯ И ВЕРСИЯ", "Текущая версия скрипта: v" .. tostring(SCRIPT_VERSION), 0)
+    if accBtn("[SYNC]  ПРОВЕРИТЬ ОБНОВЛЕНИЯ", imgui.ImVec2(-1, 38), 0) then
+        notify("info", "Проверяю наличие обновлений...")
+        lua_thread.create(function()
+            local updated, ver = checkUpdate()
+            if updated then
+                notify("success", "Найдено обновление v" .. tostring(ver) .. "!")
+            elseif ver then
+                notify("error", tostring(ver))
+            else
+                notify("info", "У вас установлена актуальная версия.")
+            end
+        end)
+    end
+    cardEnd()
 end
 
-local function drawMenu()
+function LH_UI.applyTheme()
     local style = imgui.GetStyle()
-    local r, g, b = cfg.ui.r or 0.13, cfg.ui.g or 0.26, cfg.ui.b or 0.46
-    style.Colors[imgui.Col.Button] = imgui.ImVec4(r, g, b, 0.88)
-    style.Colors[imgui.Col.ButtonHovered] = imgui.ImVec4(math.min(1, r + 0.12), math.min(1, g + 0.12), math.min(1, b + 0.12), 0.96)
-    style.Colors[imgui.Col.ButtonActive] = imgui.ImVec4(math.max(0, r - 0.04), math.max(0, g - 0.04), math.max(0, b - 0.04), 1.0)
-    style.Colors[imgui.Col.Header] = imgui.ImVec4(r, g, b, 0.48)
-    style.Colors[imgui.Col.HeaderHovered] = imgui.ImVec4(math.min(1, r + 0.10), math.min(1, g + 0.10), math.min(1, b + 0.10), 0.72)
-    style.Colors[imgui.Col.HeaderActive] = imgui.ImVec4(r, g, b, 0.82)
-    style.Colors[imgui.Col.CheckMark] = imgui.ImVec4(r, g, b, 1.0)
+    local C = imgui.Col
+    local r, g, b = getAccent()
+    local function cl(v) return math.max(0, math.min(1, v)) end
+    r, g, b = cl(r), cl(g), cl(b)
+    -- Display-only accent tinting across the entire interface.
+    local sr, sg, sb = cl(r * 0.68 + 0.02), cl(g * 0.68 + 0.02), cl(b * 0.68 + 0.02)
+    local hr, hg, hb = cl(sr + 0.10), cl(sg + 0.10), cl(sb + 0.10)
+    local dr, dg, db = cl(sr * 0.60), cl(sg * 0.60), cl(sb * 0.60)
+
+    style.WindowRounding = 16
+    style.ChildRounding = 10
+    style.PopupRounding = 10
+    style.FrameRounding = 8
+    style.GrabRounding = 8
+    style.ScrollbarRounding = 8
+    style.WindowBorderSize = 0
+    style.ChildBorderSize = 0
+    style.FrameBorderSize = 0
+    style.WindowPadding = imgui.ImVec2(0, 0)
+    style.FramePadding = imgui.ImVec2(10, 7)
+    style.ItemSpacing = imgui.ImVec2(8, 7)
+    style.ItemInnerSpacing = imgui.ImVec2(7, 5)
+
+    style.Colors[C.WindowBg] = imgui.ImVec4(0, 0, 0, 0)
+    style.Colors[C.ChildBg] = imgui.ImVec4(0, 0, 0, 0)
+    style.Colors[C.PopupBg] = imgui.ImVec4(0.025 + sr * 0.25, 0.030 + sg * 0.25, 0.043 + sb * 0.25, 0.99)
+    style.Colors[C.FrameBg] = imgui.ImVec4(0.035 + sr * 0.36, 0.041 + sg * 0.36, 0.056 + sb * 0.36, 1)
+    style.Colors[C.FrameBgHovered] = imgui.ImVec4(cl(0.07 + r * 0.16), cl(0.09 + g * 0.16), cl(0.13 + b * 0.16), 1)
+    style.Colors[C.FrameBgActive] = imgui.ImVec4(cl(0.08 + r * 0.22), cl(0.10 + g * 0.22), cl(0.15 + b * 0.22), 1)
+    style.Colors[C.Button] = imgui.ImVec4(r, g, b, 0.94)
+    style.Colors[C.ButtonHovered] = imgui.ImVec4(hr, hg, hb, 1)
+    style.Colors[C.ButtonActive] = imgui.ImVec4(dr, dg, db, 1)
+    style.Colors[C.Header] = imgui.ImVec4(r, g, b, 0.75)
+    style.Colors[C.HeaderHovered] = imgui.ImVec4(hr, hg, hb, 0.95)
+    style.Colors[C.HeaderActive] = imgui.ImVec4(dr, dg, db, 1)
+    local uniformText = imgui.ImVec4(0.92, 0.94, 0.97, 1)
+    style.Colors[C.Text] = uniformText
+    style.Colors[C.TextDisabled] = uniformText
+    style.Colors[C.CheckMark] = imgui.ImVec4(hr, hg, hb, 1)
+    style.Colors[C.SliderGrab] = imgui.ImVec4(hr, hg, hb, 1)
+    style.Colors[C.SliderGrabActive] = imgui.ImVec4(cl(r + 0.28), cl(g + 0.28), cl(b + 0.28), 1)
+    style.Colors[C.Separator] = imgui.ImVec4(hr, hg, hb, 0.24)
+    style.Colors[C.ScrollbarBg] = imgui.ImVec4(0.012, 0.019, 0.034, 0.8)
+    style.Colors[C.ScrollbarGrab] = imgui.ImVec4(dr, dg, db, 0.95)
+    style.Colors[C.ScrollbarGrabHovered] = imgui.ImVec4(hr, hg, hb, 1)
+    return sr, sg, sb
+end
+
+function LH_UI.drawLogo(dl, cx, cy, r, g, b)
+    -- Vector shield + crown crest (SVG-style)
+    dl:AddCircleFilled(imgui.ImVec2(cx, cy), 17, rgba(r, g, b, 0.18), 24)
+    dl:AddCircle(imgui.ImVec2(cx, cy), 17, rgba(r, g, b, 0.65), 24, 1.5)
+    -- Shield body
+    dl:AddTriangleFilled(
+        imgui.ImVec2(cx - 9, cy - 7),
+        imgui.ImVec2(cx + 9, cy - 7),
+        imgui.ImVec2(cx, cy + 11),
+        rgba(r, g, b, 0.92)
+    )
+    -- Crown / star accent inside shield
+    dl:AddTriangleFilled(
+        imgui.ImVec2(cx - 5, cy - 2),
+        imgui.ImVec2(cx + 5, cy - 2),
+        imgui.ImVec2(cx, cy - 8),
+        rgba(1, 1, 1, 0.95)
+    )
+    dl:AddCircleFilled(imgui.ImVec2(cx, cy + 1), 2.2, rgba(1, 1, 1, 0.95), 12)
+end
+
+function LH_UI.drawMenu()
+    local C = imgui.Col
+    local function cl(v) return math.max(0, math.min(1, v)) end
+    local sr, sg, sb = LH_UI.applyTheme()
+
     if myFont then imgui.PushFont(myFont) end
-    local compactUi = cfg.ui and isEnabled(cfg.ui.compact)
-    imgui.SetNextWindowSize(imgui.ImVec2(860, compactUi and 720 or 900), imgui.Cond.Always)
-    imgui.Begin("Leader Helper", showMenu, imgui.WindowFlags.NoResize)
+    local sw, sh = getScreenResolution()
+    local winW = math.min(1080, math.max(820, sw - 24))
+    local winH = math.min(700, math.max(540, sh - 20))
+    imgui.SetNextWindowSize(imgui.ImVec2(winW, winH), imgui.Cond.Always)
+    imgui.SetNextWindowPos(imgui.ImVec2(sw / 2, sh / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+    local winFlags = imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar +
+        imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoScrollbar +
+        imgui.WindowFlags.NoScrollWithMouse
+    if imgui.WindowFlags.NoBackground then
+        winFlags = winFlags + imgui.WindowFlags.NoBackground
+    end
+    imgui.Begin("Leader Helper", showMenu, winFlags)
 
-    drawAnimBg()
-    drawTabBar()
+    local dl = imgui.GetWindowDrawList()
+    local wp, ws = imgui.GetWindowPos(), imgui.GetWindowSize()
+    local right, bottom = wp.x + ws.x, wp.y + ws.y
+    local ar, ag, ab = getAccent()
 
+    -- Full window rounded dark-glass background
+    local t = os.clock()
+    local pulse = 0.5 + 0.5 * math.sin(t * 0.85)
+    dl:AddRectFilled(
+        wp,
+        imgui.ImVec2(right, bottom),
+        rgba(0.024 + sr * 0.36, 0.028 + sg * 0.36, 0.042 + sb * 0.36, 0.97),
+        16.0
+    )
+    dl:AddRect(
+        wp,
+        imgui.ImVec2(right, bottom),
+        rgba(ar, ag, ab, 0.28),
+        16.0, 15, 1.2
+    )
+
+    -- Animated background glow & floating particles
+    local orbX = wp.x + ws.x * (0.55 + 0.22 * math.sin(t * 0.35))
+    local orbY = wp.y + ws.y * (0.45 + 0.20 * math.cos(t * 0.28))
+    dl:AddCircleFilled(imgui.ImVec2(orbX, orbY), 190, rgba(ar, ag, ab, 0.05 + pulse * 0.04), 48)
+    dl:AddCircleFilled(imgui.ImVec2(orbX, orbY), 110, rgba(ar, ag, ab, 0.06 + pulse * 0.04), 40)
+    for pi = 1, #particles do
+        local pt = particles[pi]
+        pt.x = pt.x + pt.vx
+        pt.y = pt.y + pt.vy
+        if pt.x < 0 then pt.x = ws.x elseif pt.x > ws.x then pt.x = 0 end
+        if pt.y < 0 then pt.y = ws.y elseif pt.y > ws.y then pt.y = 0 end
+        local px, py = wp.x + (pt.x % math.max(1, ws.x)), wp.y + (pt.y % math.max(1, ws.y))
+        local pc = rgba(ar, ag, ab, math.min(0.65, pt.alpha + 0.22))
+        dl:AddCircleFilled(imgui.ImVec2(px, py), 1.8, pc, 8)
+    end
+
+    -- Left Sidebar (214px) - clean border without dark box
+    local sidebarW = 214
+    dl:AddLine(
+        imgui.ImVec2(wp.x + sidebarW, wp.y + 14),
+        imgui.ImVec2(wp.x + sidebarW, bottom - 14),
+        rgba(ar, ag, ab, 0.22),
+        1.0
+    )
+
+    -- Brand header with vector logo in sidebar
+    LH_UI.drawLogo(dl, wp.x + 38, wp.y + 39, ar, ag, ab)
+    imgui.SetCursorPos(imgui.ImVec2(64, 22))
+    imgui.PushStyleColor(C.Text, imgui.ImVec4(0.95, 0.97, 1.0, 1))
+    imgui.Text("LEADER HELPER")
+    imgui.PopStyleColor()
+    imgui.SetCursorPos(imgui.ImVec2(64, 41))
+    imgui.PushStyleColor(C.Text, imgui.ImVec4(math.min(1, ar + 0.35), math.min(1, ag + 0.35), math.min(1, ab + 0.35), 1))
+    imgui.Text("v" .. tostring(SCRIPT_VERSION))
+    imgui.PopStyleColor()
+
+    dl:AddLine(imgui.ImVec2(wp.x + 22, wp.y + 68), imgui.ImVec2(wp.x + sidebarW - 12, wp.y + 68), rgba(ar, ag, ab, 0.22), 1.0)
+
+    -- Vertical navigation items
+    local navLabels = {"Главная", "Биндер", "Собеседование", "Настройки"}
+    for idx, label in ipairs(navLabels) do
+        local isSel = (currentTab == idx)
+        local btnY = 82 + (idx - 1) * 44
+        imgui.SetCursorPos(imgui.ImVec2(20, btnY))
+        local p = imgui.GetCursorScreenPos()
+        if isSel then
+            dl:AddRectFilled(imgui.ImVec2(p.x, p.y), imgui.ImVec2(p.x + sidebarW - 30, p.y + 36), rgba(ar, ag, ab, 0.24), 8.0)
+            dl:AddRectFilled(imgui.ImVec2(p.x, p.y + 6), imgui.ImVec2(p.x + 3.5, p.y + 30), rgba(ar, ag, ab, 1.0), 2.0)
+        end
+        imgui.PushStyleColor(C.Button, imgui.ImVec4(0, 0, 0, 0))
+        imgui.PushStyleColor(C.ButtonHovered, imgui.ImVec4(ar, ag, ab, 0.16))
+        imgui.PushStyleColor(C.ButtonActive, imgui.ImVec4(ar, ag, ab, 0.28))
+        imgui.PushStyleColor(C.Text, isSel and imgui.ImVec4(0.98, 0.99, 1.0, 1) or imgui.ImVec4(0.75, 0.80, 0.88, 1))
+        if imgui.Button("        " .. label .. "##nav_" .. idx, imgui.ImVec2(sidebarW - 30, 36)) then
+            currentTab = idx
+        end
+        imgui.PopStyleColor(4)
+        drawTabIcon(dl, idx, p.x + 19, p.y + 18, isSel)
+    end
+
+    -- Bottom profile badge in sidebar (clean border, no dark box)
+    local badgeY = bottom - 74
+    dl:AddRect(imgui.ImVec2(wp.x + 20, badgeY), imgui.ImVec2(wp.x + sidebarW - 10, bottom - 20), rgba(ar, ag, ab, 0.24), 10.0, 15, 1.0)
+    imgui.SetCursorPos(imgui.ImVec2(30, ws.y - 66))
+    imgui.Text(tostring(detectedNick or "Не определён"))
+    imgui.SetCursorPos(imgui.ImVec2(30, ws.y - 46))
+    imgui.PushStyleColor(C.Text, imgui.ImVec4(math.min(1, ar + 0.35), math.min(1, ag + 0.35), math.min(1, ab + 0.35), 1))
+    imgui.Text("Тег: " .. tostring((cfg.general.tag and cfg.general.tag ~= "") and cfg.general.tag or "—"))
+    imgui.PopStyleColor()
+
+    -- Top Header Bar on the right (clean, no dark box)
+    local contentX = sidebarW + 14
+    local contentW = ws.x - contentX - 14
+    local headerTitles = {"ОБЗОР ПЕРСОНАЖА", "БИБЛИОТЕКА КОМАНД", "ЦЕНТР СОБЕСЕДОВАНИЙ", "ПЕРСОНАЛИЗАЦИЯ"}
+    dl:AddRectFilled(imgui.ImVec2(wp.x + contentX + 14, wp.y + 18), imgui.ImVec2(wp.x + contentX + 18, wp.y + 40), rgba(ar, ag, ab, 1.0), 2.0)
+    imgui.SetCursorPos(imgui.ImVec2(contentX + 26, 19))
+    imgui.SetWindowFontScale(1.30)
+    imgui.PushStyleColor(C.Text, imgui.ImVec4(0.96, 0.98, 1.0, 1))
+    imgui.Text(headerTitles[currentTab] or "ОБЗОР ПЕРСОНАЖА")
+    imgui.PopStyleColor()
+    imgui.SetWindowFontScale(1.0)
+    dl:AddRectFilledMultiColor(
+        imgui.ImVec2(wp.x + contentX + 14, wp.y + 47),
+        imgui.ImVec2(wp.x + contentX + contentW - 54, wp.y + 48.5),
+        rgba(ar, ag, ab, 0.75), rgba(ar, ag, ab, 0.05),
+        rgba(ar, ag, ab, 0.05), rgba(ar, ag, ab, 0.75)
+    )
+
+    -- Close button in top header
+    imgui.SetCursorPos(imgui.ImVec2(ws.x - 50, 19))
+    imgui.PushStyleColor(C.Button, imgui.ImVec4(0.20, 0.08, 0.12, 0.85))
+    imgui.PushStyleColor(C.ButtonHovered, imgui.ImVec4(0.78, 0.20, 0.25, 1))
+    imgui.PushStyleColor(C.ButtonActive, imgui.ImVec4(0.58, 0.12, 0.17, 1))
+    local mainClosePos = imgui.GetCursorScreenPos()
+    if imgui.Button("##leader_helper_close", imgui.ImVec2(28, 28)) then showMenu[0] = false end
+    dl:AddLine(imgui.ImVec2(mainClosePos.x + 9, mainClosePos.y + 9), imgui.ImVec2(mainClosePos.x + 19, mainClosePos.y + 19), 0xFFECECF5, 2)
+    dl:AddLine(imgui.ImVec2(mainClosePos.x + 19, mainClosePos.y + 9), imgui.ImVec2(mainClosePos.x + 9, mainClosePos.y + 19), 0xFFECECF5, 2)
+    imgui.PopStyleColor(3)
+
+    -- Right scrollable content area
+    imgui.SetCursorPos(imgui.ImVec2(contentX, 66))
+    local workspaceSize = imgui.ImVec2(contentW, ws.y - 78)
+    imgui.BeginChild("##leader_helper_workspace", workspaceSize, false, 0)
+    cardSerial = 0
     if currentTab == 1 then drawMainTab()
-    elseif currentTab == 2 then
-        drawEditorTab()
+    elseif currentTab == 2 then drawEditorTab()
     elseif currentTab == 3 then drawInterviewTab()
     else drawSettingsTab() end
+
+    imgui.EndChild()
+
+    -- Modal editor lives at the root window level, not inside the clipped workspace child.
+    drawBindEditorPopup()
 
     imgui.End()
     if myFont then imgui.PopFont() end
 end
 
-local function drawSetupWindow()
+function LH_UI.drawSetupWindow()
     if not setupOpen[0] then return end
     if myFont then imgui.PushFont(myFont) end
 
@@ -1899,7 +2620,7 @@ local function drawSetupWindow()
     imgui.TextWrapped(setupStatus)
     imgui.Spacing()
 
-    if imgui.Button((statsRequestActive or statsRequestPending) and "ОЖИДАНИЕ..." or "Настроить автоматически через /stats", imgui.ImVec2(460, 42)) then
+    if accBtn((statsRequestActive or statsRequestPending) and "[WAIT]  ОЖИДАНИЕ..." or "[AUTO]  Настроить автоматически через /stats", imgui.ImVec2(460, 44), 0) then
         if not statsRequestActive and not statsRequestPending then
             statsSetupFlow = true
             setupStatus = "Отправляю /stats и анализирую ответ..."
@@ -1907,7 +2628,7 @@ local function drawSetupWindow()
         end
     end
 
-    if imgui.Button("ЗАКРЫТЬ", imgui.ImVec2(460, 34)) then
+    if grayBtn("[X]  ЗАКРЫТЬ", imgui.ImVec2(460, 38)) then
         setupOpen[0] = false
     end
 
@@ -1915,7 +2636,31 @@ local function drawSetupWindow()
     if myFont then imgui.PopFont() end
 end
 
-local function drawUpdateWindow()
+function LH_UI.drawFactionNoticeWindow()
+    if not factionNoticeOpen[0] then return end
+    local sw, sh = getScreenResolution()
+    imgui.SetNextWindowSize(imgui.ImVec2(500, 230), imgui.Cond.Always)
+    imgui.SetNextWindowPos(imgui.ImVec2(sw * 0.5, sh * 0.5), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+    local flags = imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoCollapse
+    imgui.Begin("Требуется настройка аккаунта###lh_faction_notice", factionNoticeOpen, flags)
+    imgui.TextWrapped("Фракция персонажа ещё не определена.")
+    imgui.Spacing()
+    imgui.TextWrapped("Нажмите кнопку ниже: скрипт автоматически введёт /stats, прочитает статистику аккаунта и попробует определить вашу фракцию. После проверки это окно закроется.")
+    imgui.Spacing()
+    if accBtn((statsRequestActive or statsRequestPending) and "ОЖИДАНИЕ ОТВЕТА /STATS..." or "ПРОВЕРИТЬ АККАУНТ (/STATS)", imgui.ImVec2(-1, 48), 0) then
+        if not statsRequestActive and not statsRequestPending then
+            statsSetupFlow = true
+            setupStatus = "Отправляю /stats и анализирую ответ..."
+            requestStats()
+        end
+    end
+    if statsRequestActive or statsRequestPending then
+        imgui.TextDisabled("Ожидаю ответ сервера. Окно закроется после проверки.")
+    end
+    imgui.End()
+end
+
+function LH_UI.drawUpdateWindow()
     if not updateAvailable[0] then return end
 
     if myFont then imgui.PushFont(myFont) end
@@ -1954,49 +2699,36 @@ local function drawUpdateWindow()
     )
 
     imgui.SetCursorPos(imgui.ImVec2(20, 18))
-    imgui.TextColored(imgui.ImVec4(0.55, 0.85, 1.0, 1.0), "ДОСТУПНО ОБНОВЛЕНИЕ")
+    imgui.Text("ДОСТУПНО ОБНОВЛЕНИЕ")
 
     imgui.SetCursorPos(imgui.ImVec2(20, 55))
     imgui.Text("Текущая версия: " .. SCRIPT_VERSION)
     imgui.SetCursorPos(imgui.ImVec2(20, 80))
-    imgui.TextColored(
-        imgui.ImVec4(0.3, 1.0, 0.5, 1.0),
-        "Новая версия: " .. updateRemoteVer
-    )
+    imgui.Text("Новая версия: " .. updateRemoteVer)
 
     imgui.SetCursorPos(imgui.ImVec2(20, 115))
     imgui.TextWrapped("Обновить скрипт сейчас?")
 
     imgui.SetCursorPos(imgui.ImVec2(20, 200))
-    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.12, 0.45, 0.20, 0.90))
-    imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.18, 0.55, 0.28, 0.95))
-    imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.08, 0.38, 0.15, 1.0))
-    if imgui.Button("ОБНОВИТЬ", imgui.ImVec2(200, 38)) then
+    if greenBtn("[UP]  ОБНОВИТЬ", imgui.ImVec2(200, 40)) then
         applyUpdate()
     end
-    imgui.PopStyleColor(3)
-
     imgui.SameLine()
-
-    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.30, 0.30, 0.30, 0.75))
-    imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.40, 0.40, 0.40, 0.85))
-    imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.25, 0.25, 0.25, 1.0))
-    if imgui.Button("ПОЗЖЕ", imgui.ImVec2(200, 38)) then
+    if grayBtn("[LATER]  ПОЗЖЕ", imgui.ImVec2(200, 40)) then
         updateAvailable[0] = false
         if fileExists(TEMP_SCRIPT) then os.remove(TEMP_SCRIPT) end
     end
-    imgui.PopStyleColor(3)
 
     imgui.End()
     if myFont then imgui.PopFont() end
 end
 
-local function radialButton(label, x, y, width, height)
+function radialButton(label, x, y, width, height)
     imgui.SetCursorPos(imgui.ImVec2(x, y))
-    return imgui.Button(tostring(label), imgui.ImVec2(width, height))
+    return accBtn("[>]  " .. tostring(label), imgui.ImVec2(width, height), 0)
 end
 
-local function drawRadialMenu()
+function LH_UI.drawRadialMenu()
     local sw, sh = getScreenResolution()
 
     local isMenu = radialMode == "menu"
@@ -2038,16 +2770,23 @@ local function drawRadialMenu()
         local ringRadius = 185
         local centerRadius = 75
 
-        dl:AddCircle(imgui.ImVec2(cx, cy), ringRadius, rgba(0.25, 0.55, 0.95, 0.55), 90, 2)
+        local ar, ag, ab = getAccent()
+        dl:AddCircle(imgui.ImVec2(cx, cy), ringRadius + 8, rgba(ar, ag, ab, 0.18), 90, 6)
+        dl:AddCircle(imgui.ImVec2(cx, cy), ringRadius, rgba(ar, ag, ab, 0.65), 90, 2)
 
-        dl:AddCircleFilled(imgui.ImVec2(cx, cy), centerRadius, rgba(0.055, 0.085, 0.14, 0.98), 90)
-        dl:AddCircle(imgui.ImVec2(cx, cy), centerRadius, rgba(0.25, 0.55, 0.95, 0.9), 90, 2)
+        dl:AddCircleFilled(imgui.ImVec2(cx, cy), centerRadius, rgba(0.040 + ar * 0.06, 0.050 + ag * 0.06, 0.080 + ab * 0.08, 0.98), 90)
+        dl:AddCircle(imgui.ImVec2(cx, cy), centerRadius, rgba(ar, ag, ab, 0.95), 90, 2.2)
+        dl:AddCircle(imgui.ImVec2(cx, cy), centerRadius - 6, rgba(1, 1, 1, 0.12), 90, 1.0)
 
-        imgui.SetCursorPos(imgui.ImVec2(215, 240))
-        imgui.Text("LEADER")
+        local titleText = "LEADER"
+        local idText = "ID: " .. tostring(radialPlayerId)
+        local tw1 = imgui.CalcTextSize(titleText).x
+        local tw2 = imgui.CalcTextSize(idText).x
+        imgui.SetCursorPos(imgui.ImVec2(260 - tw1 * 0.5, 240))
+        imgui.Text(titleText)
 
-        imgui.SetCursorPos(imgui.ImVec2(221, 265))
-        imgui.Text("ID: " .. tostring(radialPlayerId))
+        imgui.SetCursorPos(imgui.ImVec2(260 - tw2 * 0.5, 265))
+        imgui.Text(idText)
 
         local actions = {
             { name = "ИНВАЙТ", key = "invite" },
@@ -2184,16 +2923,23 @@ end
 
 imgui.OnFrame(
     function()
-        return showMenu[0] or radialOpen[0] or updateAvailable[0]
+        return showMenu[0] or radialOpen[0] or updateAvailable[0] or factionNoticeOpen[0] or setupOpen[0]
     end,
     function()
+        LH_UI.applyTheme()
         if updateAvailable[0] then
-            drawUpdateWindow()
+            LH_UI.drawUpdateWindow()
+        end
+        if factionNoticeOpen[0] then
+            LH_UI.drawFactionNoticeWindow()
+        end
+        if setupOpen[0] then
+            LH_UI.drawSetupWindow()
         end
         if radialOpen[0] then
-            drawRadialMenu()
+            LH_UI.drawRadialMenu()
         elseif showMenu[0] then
-            drawMenu()
+            LH_UI.drawMenu()
         end
     end
 )
@@ -2229,8 +2975,15 @@ function main()
             return
         end
 
+        local factionIndex = tonumber(cfg.general.faction) or 0
+        local factionKnown = factionIndex > 0 and factionTags[factionIndex] ~= nil
+        if not factionKnown then
+            showMenu[0] = false
+            factionNoticeOpen[0] = true
+            return
+        end
+        factionNoticeOpen[0] = false
         showMenu[0] = not showMenu[0]
-        if showMenu[0] and cfg.general.setupComplete ~= "true" then currentTab = 1 end
     end)
 
                                                                   
@@ -2261,11 +3014,11 @@ function main()
     end
     for bindIndex = 1, cfg.binds.count do registerBindCommand(bindIndex) end
 
-    sampRegisterChatCommand("lh", function(param)
+    sampRegisterChatCommand("linv", function(param)
         local id = tonumber(trim(param or ""))
 
         if not id or id < 0 or id > 1000 or id ~= math.floor(id) then
-            radialNotify("Использование: /lh [ID игрока]")
+            radialNotify("Использование: /linv [ID игрока]")
             return
         end
 
@@ -2274,12 +3027,14 @@ function main()
             return
         end
 
-        showMenu[0] = false
-        setupOpen[0] = false
-
         radialPlayerId = id
-        radialMode = "menu"
-        radialOpen[0] = true
+        runRadialAction(
+            "/me достал документы и подготовил заявление о вступлении в организацию.\n" ..
+            "/do Документы готовы к оформлению.",
+            "/invite " .. tostring(id),
+            { id = tostring(id), reason = "", rank = "", time = "" },
+            "invite"
+        )
     end)
 
         local lastErrorAt = 0
